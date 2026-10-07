@@ -42,10 +42,11 @@ function createRunner(asyncJobs?: ExtensionAsyncJobAccess): ExtensionRunner {
 }
 
 describe("ExtensionContext async job access", () => {
-	it("defaults to null and no-op cancel outside a session", () => {
+	it("defaults to null, no-op cancel and no inspection outside a session", () => {
 		const ctx = createRunner().createContext();
 		expect(ctx.getAsyncJobSnapshot()).toBeNull();
 		expect(ctx.cancelAsyncJob("job-1")).toBe(false);
+		expect(ctx.inspectAsyncJob("job-1")).toBeUndefined();
 		expect(ctx.startAsyncJob).toBeUndefined();
 		expect(ctx.startAgent).toBeUndefined();
 	});
@@ -58,11 +59,23 @@ describe("ExtensionContext async job access", () => {
 				cancelled.push(id);
 				return id === "job-1";
 			},
+			inspect: () => undefined,
 		}).createContext();
 
 		expect(ctx.cancelAsyncJob("job-1")).toBe(true);
 		expect(ctx.cancelAsyncJob("job-2")).toBe(false);
 		expect(cancelled).toEqual(["job-1", "job-2"]);
+	});
+
+	it("inspects through the owning session", () => {
+		const inspection = { command: "sleep 5", cwd: "/tmp", pids: [42], output: "tick" };
+		const ctx = createRunner({
+			getSnapshot: () => null,
+			cancel: () => false,
+			inspect: id => (id === "job-1" ? inspection : undefined),
+		}).createContext();
+		expect(ctx.inspectAsyncJob("job-1")).toEqual(inspection);
+		expect(ctx.inspectAsyncJob("job-2")).toBeUndefined();
 	});
 });
 
