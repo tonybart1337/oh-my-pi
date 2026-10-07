@@ -111,7 +111,11 @@ import type { MemoryRuntimeContext } from "../../memory-backend";
 import type { AsyncJobManagerApi } from "../../async/job-manager";
 import type { AsyncJobSnapshot, SendUserMessageOptions } from "../../session/agent-session";
 import type { ExtensionAgentAccess } from "./agent-run";
-import type { EphemeralTurnOptions, EphemeralTurnResult } from "../../session/agent-session-types";
+import type {
+	AsyncJobInspection,
+	EphemeralTurnOptions,
+	EphemeralTurnResult,
+} from "../../session/agent-session-types";
 import type { CompactMode } from "../../session/compaction";
 import type { CustomMessagePayload } from "../../session/messages";
 import type { ReadonlySessionManager, SessionManager } from "../../session/session-manager";
@@ -673,12 +677,13 @@ export interface ExtensionModelQuery {
 export type ExtensionMode = "tui" | "rpc" | "json" | "print";
 
 /**
- * Host wiring for the owning session's async jobs, backing `ctx.getAsyncJobSnapshot`/`ctx.cancelAsyncJob`, and
- * `ctx.startAsyncJob`/`ctx.startAgent` when the session has a job manager.
+ * Host wiring for the owning session's async jobs, backing `ctx.getAsyncJobSnapshot`/`ctx.cancelAsyncJob`/
+ * `ctx.inspectAsyncJob`, and `ctx.startAsyncJob`/`ctx.startAgent` when the session has a job manager.
  */
 export interface ExtensionAsyncJobAccess {
 	getSnapshot(): AsyncJobSnapshot | null;
 	cancel(id: string): boolean;
+	inspect(id: string): AsyncJobInspection | undefined;
 	/** The session's job manager; without it `ctx.startAsyncJob` and `ctx.startAgent` are absent. */
 	manager?: AsyncJobManagerApi;
 	/** Agent registry, bus and output naming `ctx.startAgent` uses; without it `ctx.startAgent` is absent. */
@@ -998,6 +1003,11 @@ export interface ExtensionContext {
 	 * does. Returns false when this session owns no running job by that id, or no session owns the context.
 	 */
 	cancelAsyncJob(id: string): boolean;
+	/**
+	 * Inspect one async job this session owns: command, cwd, live pids, exit status, and
+	 * output (the live output tail while running). Undefined for unknown or foreign jobs.
+	 */
+	inspectAsyncJob(id: string): AsyncJobInspection | undefined;
 	/** Compact the session context (interactive mode shows UI). */
 	compact(instructionsOrOptions?: string | CompactOptions): Promise<void>;
 	/** Whether UI is available (false in print/RPC mode) */
