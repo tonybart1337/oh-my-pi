@@ -5,7 +5,9 @@ import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
-import { type JSXNode, signal } from "@oh-my-pi/pi-tui";
+import { createRoot, type JSXNode, resolveChildren, signal } from "@oh-my-pi/pi-tui";
+import { type PaintImages, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { renderBlock } from "@oh-my-pi/pi-tui/term/render";
 import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
 import { currentTheme, setCurrentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { presetSymbols } from "@oh-my-pi/pi-tui/theme/symbols";
@@ -15,6 +17,7 @@ import "../../src/ui/styles/messages";
 import "../../src/ui/styles/transcript/exec-run";
 import "../../src/ui/styles/transcript/read-group";
 import { printRows } from "../../src/ui/print-rows";
+import { ensureTheme } from "../../src/ui/theme/service";
 import { lspPresenter } from "../../src/ui/tools/lsp";
 import { ExecRun, ExecRunBlock } from "../../src/ui/transcript/exec-run";
 import { EmbedFigure } from "../../src/ui/transcript/figures";
@@ -316,5 +319,88 @@ describe("image placeholders", () => {
 			now: () => 0,
 		};
 		expect(links(render(() => AssistantMessageBlock({ model }), 80))).toContain(uri(blob));
+	});
+});
+
+describe("drawn image open captions", () => {
+	const blob = "blobs/drawn.png";
+	let dispose: () => void;
+	beforeAll(() => {
+		dispose = setImageBlobWriter(() => ({ displayPath: absolute(blob) }));
+	});
+	afterAll(() => dispose());
+
+	const caption = "↗ open 1×1 png";
+
+	/** Rows of `view` on a terminal that draws images (every picture `state`, default drawn). */
+	function drawnRows(
+		view: () => JSXNode,
+		options: { hyperlinks?: boolean; state?: "image" | "fallback" } = {},
+	): string {
+		ensureTheme();
+		const state = options.state ?? "image";
+		const images: PaintImages = {
+			rows: (_source, request) => ({
+				rows: state === "image" ? ["<picture>"] : [request.fallback ?? ""],
+				columns: 9,
+				state,
+			}),
+			cell: () => ({ w: 10, h: 20 }),
+			rasterCell: () => ({ w: 10, h: 20 }),
+		};
+		const env = staticEnvironment(currentTheme(), { hyperlinks: options.hyperlinks ?? true, images });
+		return createRoot(disposeRoot => {
+			try {
+				return resolveChildren(view)()
+					.flatMap(node => renderBlock(node, 120, { env }).rows)
+					.join("\n");
+			} finally {
+				disposeRoot();
+			}
+		});
+	}
+
+	function toolRows(details: unknown, options?: { hyperlinks?: boolean; state?: "image" | "fallback" }): string {
+		const call = toolCall({
+			name: "custom_tool",
+			args: {},
+			result: { content: [{ type: "text", text: "done" }, image], details } as never,
+			expanded: true,
+		});
+		return drawnRows(() => ToolBlock({ call }), options);
+	}
+
+	it("captions a drawn tool result image with a link to its blob copy, or to the file it was read from", () => {
+		const rows = toolRows(undefined);
+		expect(rows).toContain("<picture>");
+		expect(rows).toContain(caption);
+		expect(links(rows)).toContain(uri(blob));
+		expect(links(toolRows({ mediaPath: absolute("drawn-shot.png") }))).toContain(uri("drawn-shot.png"));
+	});
+
+	it("adds no caption on a terminal without links, nor under a picture it could not draw", () => {
+		expect(toolRows(undefined, { hyperlinks: false })).not.toContain(caption);
+		expect(toolRows(undefined, { state: "fallback" })).not.toContain(caption);
+	});
+
+	it("captions a user run's drawn image", () => {
+		const run = new ExecRun({ kind: "bash", source: "shot", excluded: false, now: () => 0 });
+		run.setComplete(0, false, { images: [image], showImages: true });
+		const rows = drawnRows(() => ExecRunBlock({ run }));
+		expect(rows).toContain(caption);
+		expect(links(rows)).toContain(uri(blob));
+	});
+
+	it("captions an assistant's drawn image", () => {
+		const message = createAssistantMessage("Here:");
+		const model = {
+			message: signal({ ...message, content: [...message.content, image] } as never),
+			finalized: signal(true),
+			now: () => 0,
+		};
+		const rows = drawnRows(() => AssistantMessageBlock({ model }));
+		expect(rows).toContain("<picture>");
+		expect(rows).toContain(caption);
+		expect(links(rows)).toContain(uri(blob));
 	});
 });

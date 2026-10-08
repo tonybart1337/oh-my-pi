@@ -14,8 +14,8 @@
  * - Otherwise the tool's look, set off by a blank row above and below when
  *   the look is framed.
  * - Under the look, the result's images where the terminal draws images
- *   (while images are on), each after a blank row; the look leaves their
- *   placeholders out.
+ *   (while images are on), each after a blank row and with an "open" caption
+ *   linking its file; the look leaves their placeholders out.
  */
 import type { UiNode } from "@oh-my-pi/pi-tui";
 import { anchoredRise } from "@oh-my-pi/pi-tui/driver/images/anchor";
@@ -25,10 +25,10 @@ import { styledText } from "@oh-my-pi/pi-tui/term/painters/layout";
 import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { formatDuration } from "@oh-my-pi/pi-utils";
 import { spinnerIndex } from "@oh-my-pi/pi-tui/term/painters/spinner";
-import { imageLabel, paintImage } from "@oh-my-pi/pi-tui/term/painters/image";
+import { imageLabel, imageRows } from "@oh-my-pi/pi-tui/term/painters/image";
 import { terminalPaddingX } from "../terminal-padding";
 import { tint, tintRow } from "./default";
-import { imageLink, resultPictures } from "./file-common";
+import { imageLink, imageOpenCaption, resultPictures } from "./file-common";
 import { bodySpans, paintPresenterRows } from "../figures/presented";
 import { type HubRecentLine, recentActivityRow } from "../pickers/agent-hub";
 import { lookFor, type ToolProps, toolProps } from "./look";
@@ -57,16 +57,23 @@ export function paintToolLook(node: UiNode, cx: PaintContext): Block {
 	return linkImagePlaceholders(node, cx, withPictures(node, cx, lookFor(node).paint(node, cx)));
 }
 
-/** `block` with the result images it draws as pictures under it (placeholder text where one cannot be drawn). */
+/**
+ * `block` with the result images it draws as pictures under it, each drawn one
+ * captioned with a link to its file (placeholder text where one cannot be drawn).
+ */
 function withPictures(node: UiNode, cx: PaintContext, block: Block): Block {
 	const pictures = resultPictures(node, cx);
 	if (pictures.length === 0) return block;
 	const links = toolProps(node).term?.imageLinks;
 	const rows = [...block.rows];
 	pictures.forEach((picture, i) => {
-		const text = links?.[i]?.text;
-		const label = text ? cx.theme.fg("toolOutput", text) : imageLabel(picture, cx);
-		rows.push("", ...paintImage(picture, cx, label).rows);
+		const link = links?.[i];
+		const label = link?.text ? cx.theme.fg("toolOutput", link.text) : imageLabel(picture, cx);
+		const drawn = imageRows(picture, cx, label);
+		rows.push("", ...(drawn?.rows ?? [truncate(label, cx.width)]));
+		if (!drawn || drawn.state === "fallback") return;
+		const caption = imageOpenCaption(cx, picture, link?.source);
+		if (caption) rows.push(` ${caption}`);
 	});
 	return { ...block, rows };
 }
