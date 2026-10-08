@@ -57,7 +57,8 @@ export type TerminalId =
 	| "rex"
 	| "tern"
 	| "monstar"
-	| "windowsTerminal";
+	| "windowsTerminal"
+	| "konsole";
 
 interface ProfileQuirks {
 	readonly jamoWidth?: JamoWidth;
@@ -141,6 +142,14 @@ export const TERMINAL_PROFILES: Readonly<Record<TerminalId, TerminalProfile>> = 
 	}),
 	// A local Windows Terminal session (see `isWindowsTerminal`): images come from its DA1 SIXEL bit.
 	windowsTerminal: profile("windowsTerminal", null, true, false, true, "bell", { emojiVs16: "wide" }),
+	// Konsole (KDE) exports KONSOLE_VERSION. Since 22.04 it renders Kitty graphics
+	// direct placement (`a=T`/`a=p`, PNG) at full colour; it has no Unicode
+	// placeholders, so it stays off `kittyPlaceholdersSupported`. Without this
+	// entry the SIXEL probe wins and images are dithered to 256 colours. OSC 8
+	// links render only when the profile enables "Allow escape sequences for
+	// links"; otherwise the plain text shows. Sync output is left to DECRQM;
+	// emoji widths and styled underlines keep the unproven-host defaults.
+	konsole: profile("konsole", "kitty", true, true, false, "bell"),
 };
 
 const PROGRAM_IDS: Readonly<Record<string, TerminalId>> = {
@@ -207,6 +216,9 @@ export function detectTerminalId(env: Env, tmuxClientNames: readonly string[] = 
 	if (term.includes("ghostty")) return "ghostty";
 	if (term === "monstar") return "monstar";
 	if (term === "xterm-rex") return "rex";
+	// KONSOLE_VERSION leaks into multiplexer panes, where Kitty graphics need the
+	// multiplexer's own passthrough; leave those to the multiplexer fallback.
+	if (env.KONSOLE_VERSION && !insideMultiplexer(env)) return "konsole";
 	const colorterm = env.COLORTERM?.toLowerCase();
 	if (colorterm === "truecolor" || colorterm === "24bit") return "trueColor";
 	return "base";
