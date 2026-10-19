@@ -716,6 +716,8 @@ export class ModelRegistry {
 	readonly #landedStartupCacheStates = new WeakSet<ProviderDiscoveryState>();
 	#startupCacheResetEpoch = 0;
 	#credentialScopedCacheAuthPoll?: Promise<boolean | undefined>;
+	/** Notified after an extension (un)registers a provider once the session is running. */
+	#runtimeProviderListeners = new Set<() => void>();
 	#configuredDiscoveryInFlight: Map<
 		DiscoveryProviderConfig,
 		Map<ModelRefreshStrategy | "forced-online", Promise<ConfiguredModelDiscoveryResult>>
@@ -5840,6 +5842,21 @@ export class ModelRegistry {
 		if (cleared) {
 			this.#reloadStaticModels({ force: true, preserveRuntimeDiscovery: true });
 		}
+	}
+
+	/**
+	 * Subscribe to extension provider (un)registrations made after startup, so a
+	 * frozen view (the session's scoped `/models` list) can follow them. Returns
+	 * the unsubscribe.
+	 */
+	onRuntimeProvidersChanged(listener: () => void): () => void {
+		this.#runtimeProviderListeners.add(listener);
+		return () => this.#runtimeProviderListeners.delete(listener);
+	}
+
+	/** Called by the extension runner after a runtime `registerProvider`/`unregisterProvider`. */
+	notifyRuntimeProvidersChanged(): void {
+		for (const listener of this.#runtimeProviderListeners) listener();
 	}
 
 	/**
