@@ -144,6 +144,35 @@ test("reload rebinds live actions, flags and providers and replaces tools and su
 	expect(errors).toEqual([expect.objectContaining({ event: "session_shutdown" })]);
 }, 30_000);
 
+test("reload tells model list followers which providers the new version registers", async () => {
+	await using dir = await TempDir.create("@omp-provider-reload-");
+	const cwd = dir.join("project");
+	vi.spyOn(os, "homedir").mockReturnValue(dir.path());
+	const file = path.join(cwd, ".omp", "extensions", "probe.ts");
+	const source = (...ids: string[]) => `export default pi => {
+	for (const id of ${JSON.stringify(ids)}) pi.registerProvider(id, {
+		baseUrl: "https://example.invalid", api: "openai-completions", apiKey: "test",
+		models: [{ id: "probe", name: "Probe", reasoning: false, input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 16384, maxTokens: 4096 }],
+	});
+};`;
+	await Bun.write(file, source("reload-old", "reload-kept"));
+	await using testSession = await createTestSession(cwd, { disableExtensionDiscovery: false });
+	const { runner, modelRegistry } = testSession;
+	const registered = () =>
+		modelRegistry
+			.getAll()
+			.map(model => model.provider)
+			.filter(provider => provider.startsWith("reload-"));
+	expect(registered()).toEqual(["reload-old", "reload-kept"]);
+	const seen: string[][] = [];
+	using _following = { [Symbol.dispose]: modelRegistry.onRuntimeProvidersChanged(() => seen.push(registered())) };
+
+	await Bun.write(file, source("reload-kept", "reload-new"));
+	expect((await runner.reloadExtensions())?.errors).toEqual([]);
+	expect(seen).toEqual([["reload-kept", "reload-new"]]);
+}, 30_000);
+
 test("reload rebinds prepared inline sources without importing their synthetic paths", async () => {
 	await using dir = await TempDir.create("@omp-inline-reload-");
 	const sourceId = "<inline-0>";

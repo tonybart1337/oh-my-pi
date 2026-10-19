@@ -6928,6 +6928,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						for (const { name, config, sourceId } of loaded.runtime.pendingProviderRegistrations) {
 							modelRegistry.registerProvider(name, config, sourceId);
 						}
+						modelRegistry.notifyRuntimeProvidersChanged();
 						for (const [name, value] of loaded.runtime.flagValues) {
 							if (!runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
 						}
