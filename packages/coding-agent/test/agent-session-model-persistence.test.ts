@@ -443,6 +443,23 @@ describe("AgentSession model persistence", () => {
 		expect(created.thinkingLevel).not.toBe(Effort.Max);
 	});
 
+	it("starts a fresh DEFAULT-role auto session at providers.autoThinkingFallback before any classification", async () => {
+		const model = getBundledModel("zai", "glm-5.3")!;
+		const created = await sdkSession(
+			SessionManager.create(tempDir.path(), path.join(tempDir.path(), "fresh-auto-fallback")),
+			settingsWith(
+				{ default: modelValue(model) },
+				{ defaultThinkingLevel: AUTO_THINKING, "providers.autoThinkingFallback": "low" },
+			),
+		);
+
+		const provisional = resolveProvisionalAutoLevel(model, Effort.Low);
+		expect(provisional).not.toBe(resolveProvisionalAutoLevel(model));
+		expect(created.configuredThinkingLevel()).toBe(AUTO_THINKING);
+		expect(created.thinkingLevel).toBe(provisional);
+		expect(created.agent.state.thinkingLevel).toBe(provisional);
+	});
+
 	const userTail = [{ type: "message", message: { role: "user", content: "inspect state", timestamp: Date.now() } }];
 	const toolResultTail = [
 		...userTail,

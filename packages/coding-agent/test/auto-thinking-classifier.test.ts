@@ -13,6 +13,7 @@ import {
 	parseConfiguredThinkingLevel,
 	parseEffort,
 	parseThinkingLevel,
+	resolveConfiguredThinkingLevel,
 	resolveProvisionalAutoLevel,
 	resolveTaskEffortLevel,
 } from "@oh-my-pi/pi-coding-agent/thinking/levels";
@@ -274,6 +275,32 @@ describe("auto thinking classifier helpers", () => {
 		const keyless = { ...fixture.deps, registry: createRegistry([sonnet]) };
 		expect(await classifyDifficulty({ request }, keyless)).toBe(expected);
 		expect(fixture.completeSimpleMock).not.toHaveBeenCalled();
+	});
+
+	it("resolves a configured auto selector at the autoThinkingFallback effort, leaving concrete selectors alone", () => {
+		expect(resolveConfiguredThinkingLevel(sonnet, AUTO_THINKING, Effort.Low)).toBe(Effort.Low);
+		expect(resolveConfiguredThinkingLevel(sonnet, AUTO_THINKING)).toBe(resolveProvisionalAutoLevel(sonnet));
+		expect(resolveConfiguredThinkingLevel(sonnet, Effort.High, Effort.Low)).toBe(Effort.High);
+	});
+
+	it("applies autoThinkingFallback to auto while a model's thinking capability is unverified", () => {
+		const model = buildModel({
+			id: "custom-unverified",
+			name: "custom-unverified",
+			api: "openai-completions",
+			provider: "custom",
+			baseUrl: "https://example.com/v1",
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 200_000,
+			maxTokens: 32_000,
+		});
+		expect(model.thinking?.unverified).toBe(true);
+
+		expect(resolveProvisionalAutoLevel(model, Effort.Low)).toBe(Effort.Low);
+		expect(resolveConfiguredThinkingLevel(model, AUTO_THINKING, Effort.Medium)).toBe(Effort.Medium);
+		// Max stays below the top tier, like the model-driven placeholder.
+		expect(resolveConfiguredThinkingLevel(model, AUTO_THINKING, Effort.Max)).toBe(Effort.XHigh);
 	});
 
 	it("resolves provisional levels and clamps auto effort to model support, never below low", () => {

@@ -13,8 +13,12 @@ import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { cfgDefaultThinkingLevel } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { AUTO_THINKING, resolveProvisionalAutoLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
+import { cfgDefaultThinkingLevel, cfgProvidersAutoThinkingFallback } from "@oh-my-pi/pi-coding-agent/session/settings";
+import {
+	AUTO_THINKING,
+	resolveProvisionalAutoLevel,
+	type ThinkingLevelCeiling,
+} from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 
@@ -66,6 +70,7 @@ describe("AgentSession role model thinking behavior", () => {
 			roles?: Record<string, string>;
 			/** Session (and global default) start in auto thinking. */
 			auto?: boolean;
+			thinkingLevelCeiling?: ThinkingLevelCeiling;
 			persistent?: boolean;
 			streamFn?: StreamFn;
 		} = {},
@@ -93,6 +98,7 @@ describe("AgentSession role model thinking behavior", () => {
 			settings: sessionSettings,
 			modelRegistry,
 			thinkingLevel: options.auto ? AUTO_THINKING : undefined,
+			thinkingLevelCeiling: options.thinkingLevelCeiling,
 		});
 		return session;
 	}
@@ -427,6 +433,41 @@ describe("AgentSession role model thinking behavior", () => {
 
 		expectAuto(Effort.Low, Effort.Low);
 		expect(thinkingEntries()).toHaveLength(receiptCount);
+	});
+
+	it("uses the configured auto fallback instead of the last classified level", async () => {
+		const model = sonnet45();
+		createSession({ model, thinking: Effort.High, roles: { default: selector(model) } });
+		cfgProvidersAutoThinkingFallback.set(sessionSettings, "medium");
+		vi.spyOn(session.agent, "prompt").mockResolvedValue(undefined);
+		classifier().mockResolvedValueOnce(Effort.XHigh).mockRejectedValueOnce(new Error("classifier down"));
+
+		session.setThinkingLevel(AUTO_THINKING);
+		expect(session.thinkingLevel).toBe(Effort.Medium);
+		await session.prompt("Redesign the storage layer");
+		expect(session.thinkingLevel).toBe(Effort.XHigh);
+		await session.prompt("Investigate another update");
+
+		expect(session.configuredThinkingLevel()).toBe(AUTO_THINKING);
+		expect(session.thinkingLevel).toBe(Effort.Medium);
+		expect(session.agent.state.thinkingLevel).toBe(Effort.Medium);
+	});
+
+	it("clamps the configured auto fallback to the active model's effort ceiling", async () => {
+		const model = sonnet45();
+		createSession({
+			model,
+			roles: { default: selector(model) },
+			thinkingLevelCeiling: active => (active?.id === model.id ? Effort.Medium : undefined),
+		});
+		cfgProvidersAutoThinkingFallback.set(sessionSettings, "high");
+		vi.spyOn(session.agent, "prompt").mockResolvedValue(undefined);
+		classifier().mockRejectedValue(new Error("classifier down"));
+
+		session.setThinkingLevel(AUTO_THINKING);
+		expectAuto(Effort.Medium, undefined);
+		await session.prompt("Investigate another update");
+		expectAuto(Effort.Medium, Effort.Medium);
 	});
 
 	it("skips classification for synthetic turns", async () => {
