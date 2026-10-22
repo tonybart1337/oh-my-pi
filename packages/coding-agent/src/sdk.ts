@@ -352,6 +352,7 @@ import {
 	concreteThinkingLevel,
 	newSessionThinkingLevel,
 	parseConfiguredThinkingLevel,
+	parseEffort,
 	parseThinkingLevel,
 	resolveConfiguredThinkingLevel,
 	shouldDisableReasoning,
@@ -460,6 +461,7 @@ import {
 	cfgIncludeWorkspaceTree,
 	cfgInlineToolDescriptors,
 	cfgPersonality,
+	cfgProvidersAutoThinkingFallback,
 	cfgProvidersCacheWarming,
 	cfgProvidersCacheWarmingCompactPercent,
 	cfgProvidersCacheWarmingCompactTokens,
@@ -2721,6 +2723,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		);
 	};
 	let thinkingLevel = pickInitialThinkingLevel(model);
+	const autoThinkingFallback = parseEffort(cfgProvidersAutoThinkingFallback.get(settings));
 	let autoThinking = thinkingLevel === AUTO_THINKING;
 	// Concrete level the agent/session start with. With `auto` this is the
 	// provisional level shown until the first per-turn classification resolves;
@@ -2746,7 +2749,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	if (model) {
 		const resolvedModel = model;
 		effectiveThinkingLevel = logger.time("resolveThinkingLevelForModel", () =>
-			resolveConfiguredThinkingLevel(resolvedModel, thinkingLevel),
+			resolveConfiguredThinkingLevel(resolvedModel, thinkingLevel, autoThinkingFallback),
 		);
 		if (!options.deferInteractiveStartupWork) {
 			void prewarmModelConnection(resolvedModel);
@@ -2800,7 +2803,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		thinkingLevel = pickInitialThinkingLevel(selectedModel);
 		autoThinking = thinkingLevel === AUTO_THINKING;
 		effectiveThinkingLevel = logger.time("resolveThinkingLevelForModel", () =>
-			resolveConfiguredThinkingLevel(selectedModel, thinkingLevel),
+			resolveConfiguredThinkingLevel(selectedModel, thinkingLevel, autoThinkingFallback),
 		);
 	};
 
