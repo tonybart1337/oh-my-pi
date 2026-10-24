@@ -21,6 +21,7 @@ import {
 	ChainJudge,
 	hasNativeJudge,
 	type JudgeDeps,
+	type JudgeRegistry,
 	JudgmentCache,
 	journalJudgmentUsage,
 	nativeJudgeRejection,
@@ -281,6 +282,32 @@ function hangNativeSetup(registry: ModelRegistry, stage: "credentials" | "header
 
 afterEach(() => {
 	vi.restoreAllMocks();
+});
+
+describe("hasNativeJudge", () => {
+	it("follows a narrowed registry's pool when it carries no catalog revision", () => {
+		const settings = Settings.isolated({
+			modelRoles: { judge: ref(JEV_PREVIEW) },
+			"retry.fallbackChains": { judge: [] },
+		});
+		let pool: Model<Api>[] = [JEV_PREVIEW, ONLINE];
+		// A `JudgeRegistry` stub (as STT and planner callers pass) has no `availableCatalogRevision`,
+		// so the gate's cached role chain must compare the pool rows instead of trusting a snapshot id.
+		const registry: JudgeRegistry = {
+			getAvailable: () => [...pool],
+			getAll: () => [...pool],
+			getError: () => undefined,
+			getApiKey: async () => "key",
+			resolver: () => () => "key",
+			resolveModelHeaders: async () => undefined,
+			find: (provider, id) => pool.find(model => model.provider === provider && model.id === id),
+		};
+		expect(hasNativeJudge(settings, registry)).toBe(true);
+		pool = [ONLINE];
+		expect(hasNativeJudge(settings, registry)).toBe(false);
+		pool = [JEV_PREVIEW, ONLINE];
+		expect(hasNativeJudge(settings, registry)).toBe(true);
+	});
 });
 
 describe("ChainJudge", () => {
