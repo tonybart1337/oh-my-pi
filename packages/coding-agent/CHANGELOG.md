@@ -22,6 +22,7 @@
 - Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
 - Added opt-in local `stt.wakePhrase` listening: explicitly arm Nemotron dictation and address each utterance with a phrase, anywhere in one breath; ambient, busy/echoed, and cancelled speech is discarded
 - Added the read-only `PI_KEYBINDINGS_FILE` per-process keybindings overlay for dedicated chat controls without modifying profile keybindings
+- Added opt-in two-stage `stt.correction` review with an independently configurable judge gate and Haiku correction model, automatic configured fallbacks, original-draft preservation on failures or edits, live recognized-text preview, a status summary of corrections, and explicit Send for all processed dictation
 
 ### Fixed
 
