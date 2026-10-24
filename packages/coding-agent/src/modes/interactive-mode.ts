@@ -425,7 +425,7 @@ import { cfgGoalContinuationModes, cfgGoalEnabled } from "../goals/settings";
 import { type GoalModeState, goalContinuationActivity, goalFromModeData } from "../goals/state";
 import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../plan-mode/settings";
 import { cfgStreamRedactPatterns } from "../stream/settings";
-import { cfgSttEnabled } from "../stt/settings";
+import { cfgSttEnabled, cfgSttWakePhrase } from "../stt/settings";
 import { meterValue, voiceEnergy } from "../ui/apps/live-visualizer";
 import { presentRawSseViewer } from "../ui/apps/raw-sse";
 import { combine, type SettingValueOf } from "../config/registry";
@@ -7595,7 +7595,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#dictationStarting = true;
 		if (this.#frame.dictation.peek() !== undefined) this.#frame.dictation.set("starting");
 		try {
-			await controller.start(this.composer, { ...this.#dictationCallbacks(this.composer), manualSubmit: true });
+			await controller.start(this.composer, this.#dictationCallbacks(this.composer, true));
 		} finally {
 			this.#dictationStarting = false;
 			// A start that failed or was cancelled reports no state of its own.
@@ -7631,19 +7631,27 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	/** Callbacks for a capture dictating into `target` (the mic glyph replaces its cursor meanwhile). */
-	#dictationCallbacks(target: DictationTarget): SttCallbacks {
+	#dictationCallbacks(target: DictationTarget, manualSubmit = false): SttCallbacks {
+		const wakeListening = !manualSubmit && cfgSttWakePhrase.get(this.settings).trim().length > 0;
 		return {
+			manualSubmit,
+			acceptInput: () =>
+				target === this.composer &&
+				this.composer.text().length === 0 &&
+				!this.#isAutoSubmitBlocked() &&
+				!this.#pendingSubmittedInput &&
+				this.session.queuedMessageCount === 0 &&
+				!vocalizer.isSpeaking(),
 			showWarning: (msg: string) => this.showWarning(msg),
 			showStatus: (msg: string) => this.showStatus(msg),
 			clearStatus: () => this.#uiHelpers.clearStatus(),
 			onLevel: level => this.#frame.dictationLevel.set(meterValue(voiceEnergy(level))),
 			onStateChange: (state: SttState) => {
-				// Duck assistant speech while the user is talking.
-				if (state === "recording") vocalizer.duck();
-				else {
-					vocalizer.unduck();
-					this.#frame.dictationLevel.set(0);
-				}
+				// Duck assistant speech while the user is talking; continuous wake listening must not
+				// duck it for its lifetime.
+				if (state === "recording" && !wakeListening) vocalizer.duck();
+				else vocalizer.unduck();
+				if (state !== "recording") this.#frame.dictationLevel.set(0);
 				if (this.#frame.dictation.peek() !== undefined) this.#frame.dictation.set(state);
 				if (state === "recording") {
 					this.#micCursor?.dispose();
