@@ -116,6 +116,15 @@ describe("daemon speech module", () => {
 		expect(new Set(starts.map(header => header.id)).size).toBe(2);
 	}, 60_000);
 
+	it("hands the worker a stream_start's discardTranscript (private continuous listening keeps no transcript)", async () => {
+		const tunnel = await (await openSpeech("stt:auto:auto"))();
+		tunnel.send({ type: "stream_start", id: "wake", tag: "W", modelKey: "m", discardTranscript: true });
+		await tunnel.frame("stream_started", "wake");
+
+		const start = (await workerLog()).find(header => header.type === "stream_start");
+		expect(start).toMatchObject({ modelKey: "m", discardTranscript: true });
+	}, 60_000);
+
 	it("delivers a stream's audio chunks only to the originating tunnel, in order", async () => {
 		const attach = await openSpeech("tts:auto:auto");
 		const origin = await attach();
