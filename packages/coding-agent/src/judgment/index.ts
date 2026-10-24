@@ -98,9 +98,19 @@ export interface JudgmentUsage {
 	judgment?: JudgmentRecord;
 }
 
+/**
+ * Credential and catalog surface shared by judgment consumers. Without an
+ * `availableCatalogRevision`, the gate's role-chain cache compares the pool row by row.
+ */
+export type JudgeRegistry = Pick<
+	ModelRegistry,
+	"getAvailable" | "getAll" | "getError" | "getApiKey" | "resolver" | "resolveModelHeaders" | "find"
+> &
+	Partial<Pick<ModelRegistry, "availableCatalogRevision">>;
+
 export interface JudgeDeps {
 	settings: Settings;
-	registry: ModelRegistry;
+	registry: JudgeRegistry;
 	/** The session's active model, appended when the judge role does not already route to it. */
 	sessionModel?: Model;
 	sessionId?: string;
@@ -190,7 +200,7 @@ const kRejectionListeners = Symbol("judgment.rejectionListeners");
 const kTimeouts = Symbol("judgment.timeouts");
 /** Last resolved judge role chain, carried by the registry it was drawn from. */
 const kRoleChain = Symbol("judgment.roleChain");
-interface RegistryWithRejections extends ModelRegistry {
+interface RegistryWithRejections extends JudgeRegistry {
 	[kRejections]?: Map<string, CandidateRejection>;
 	[kRejectionListeners]?: Set<() => void>;
 	[kTimeouts]?: Map<string, number>;
@@ -387,7 +397,7 @@ function unfitBox(box: BoxEdges, content: BoxEdges): BoxEdges {
 }
 
 interface GateRoleChain {
-	registry: ModelRegistry;
+	registry: JudgeRegistry;
 	settingsRevision: number;
 	usageOrder: readonly string[] | undefined;
 	catalogRevision: object | undefined;
@@ -403,7 +413,7 @@ interface SettingsWithGateChain extends Settings {
 }
 
 /** The gate follows changes immediately, independently of the judge runtime's reuse window. */
-function judgeRoleChain(settings: SettingsWithGateChain, registry: ModelRegistry): RoleChainCandidate[] {
+function judgeRoleChain(settings: SettingsWithGateChain, registry: JudgeRegistry): RoleChainCandidate[] {
 	const previous = settings[kGateRoleChain];
 	const cached = previous?.registry === registry ? previous : undefined;
 	const settingsRevision = settings.revision; // Includes role aliases, fallbacks and provider order.
@@ -462,7 +472,7 @@ function activeRejection(
  * ({@link nativeJudgeRejection}) are skipped, as a judgment would skip them.
  * Judge-heavy features gate on it, e.g. the `find` tool under `find.enabled: auto`.
  */
-export function hasNativeJudge(settings: Settings, registry: ModelRegistry, sessionModel?: Model): boolean {
+export function hasNativeJudge(settings: Settings, registry: JudgeRegistry, sessionModel?: Model): boolean {
 	const primary = primaryJudgeCandidate(settings, registry, sessionModel);
 	return primary !== undefined && kindOf(primary) === "native";
 }
@@ -479,7 +489,7 @@ export function judgeAnswersBoxes(settings: Settings, registry: ModelRegistry, s
 /** The judge role's first candidate that no active rejection skips, as a judgment would try it. */
 function primaryJudgeCandidate(
 	settings: Settings,
-	registry: ModelRegistry,
+	registry: JudgeRegistry,
 	sessionModel: Model | undefined,
 ): RoleChainCandidate | undefined {
 	return allowedJudgeCandidates(judgeRoleChain(settings, registry), settings, sessionModel).find(
@@ -1014,7 +1024,7 @@ function journaledAnswers(answers: Readonly<Record<string, Answer>>): Record<str
  * Entries without known pricing are skipped (zero rates count only when the catalog declares them, e.g. a
  * free tier); `undefined` when none is priced.
  */
-function servedCatalogModel(registry: ModelRegistry, requested: Model, route: JudgmentGatewayRoute): Model | undefined {
+function servedCatalogModel(registry: JudgeRegistry, requested: Model, route: JudgmentGatewayRoute): Model | undefined {
 	const qualified = `${route.provider}/${route.model}`;
 	const references: [string, string][] = [
 		[requested.provider, qualified],

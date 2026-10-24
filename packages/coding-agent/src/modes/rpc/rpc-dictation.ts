@@ -41,6 +41,7 @@ export class RpcDictationBridge {
 				registry: current.modelRegistry,
 				getSessionId: () => current.sessionId,
 				getSessionProvider: () => current.model?.provider,
+				getSessionModel: () => current.model,
 			}),
 		levelsIntervalMs = RPC_LEVELS_INTERVAL_MS,
 	) {
