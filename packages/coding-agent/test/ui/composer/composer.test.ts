@@ -219,6 +219,17 @@ test("undo and redo keep live dictation out of history", () => {
 	expect(composer.text()).toBe("one two");
 });
 
+test("replacing a draft during dictation preserves the new rich text and undoes to the pre-preview draft", () => {
+	const { composer } = make({ text: "original" });
+	const replacement = ["use ", { type: "skill", name: "demo", path: "/tmp/demo/SKILL.md" }] as const;
+	composer.setVolatileText("preview");
+	composer.setRichText(replacement);
+	composer.clearVolatileText();
+	expect(composer.richText()).toEqual(replacement);
+	composer.undo();
+	expect(composer.text()).toBe("original");
+});
+
 describe("the space a Tab word accept adds", () => {
 	/** Tab-accept `er` after `The weath`, then type `keys`; `setup` runs on the composer first. */
 	const accept = (keys: string[], setup?: (composer: Composer) => void): Composer => {

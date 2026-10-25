@@ -661,6 +661,8 @@ export class Composer {
 		this.#vimBrowse = null;
 		this.#vimEdits.clear();
 		batch(() => {
+			// Drop the preview before replacing the draft so neither a late clear nor undo can bring it back.
+			this.clearVolatileText();
 			if (images) this.#resetDraft();
 			const content = images ? this.#appendImageSlots(rich, images, links) : rich;
 			const document = AtomDocument.fromRichText(content, this.#symbols, this.pendingImages);

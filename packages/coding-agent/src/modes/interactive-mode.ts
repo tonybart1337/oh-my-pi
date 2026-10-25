@@ -425,7 +425,7 @@ import { cfgGoalContinuationModes, cfgGoalEnabled } from "../goals/settings";
 import { type GoalModeState, goalContinuationActivity, goalFromModeData } from "../goals/state";
 import { cfgPlanDefaultOnStartup, cfgPlanEnabled } from "../plan-mode/settings";
 import { cfgStreamRedactPatterns } from "../stream/settings";
-import { cfgSttEnabled, cfgSttWakePhrase } from "../stt/settings";
+import { cfgSttAlwaysOn, cfgSttEnabled, cfgSttWakePhrase } from "../stt/settings";
 import { meterValue, voiceEnergy } from "../ui/apps/live-visualizer";
 import { presentRawSseViewer } from "../ui/apps/raw-sse";
 import { combine, type SettingValueOf } from "../config/registry";
@@ -2547,6 +2547,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		);
 		this.#syncEditorMaxHeight();
 		this.isInitialized = true;
+		this.#eventBusUnsubscribers.push(
+			cfgSttAlwaysOn.listen(this.settings, on => void this.#syncAlwaysOnListening(on)),
+		);
+		void this.#syncAlwaysOnListening(cfgSttAlwaysOn.get(this.settings));
 
 		const streamCwd = this.sessionManager.getCwd();
 		this.#streamPublisher =
@@ -7580,7 +7584,33 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	async handleSTTToggle(): Promise<void> {
-		await this.#readySTTController()?.toggle(this.composer, this.#dictationCallbacks(this.composer));
+		await this.#readySTTController()?.toggle(
+			this.composer,
+			this.#dictationCallbacks(this.composer, false, this.#continuousToggle()),
+		);
+	}
+
+	/** The toggle key keeps listening across utterances when a wake phrase or always-on is configured. */
+	#continuousToggle(): boolean {
+		return cfgSttAlwaysOn.get(this.settings) || cfgSttWakePhrase.get(this.settings).trim().length > 0;
+	}
+
+	/** `stt.alwaysOn` arms continuous listening at startup and when enabled; disabling stops it. The
+	 *  toggle key still turns the microphone off for this session. Never starts while unavailable. */
+	async #syncAlwaysOnListening(on: boolean): Promise<void> {
+		const state = this.#sttController?.state ?? "idle";
+		if (!on) {
+			if (state === "recording") await this.#sttController?.stop();
+			return;
+		}
+		if (
+			state !== "idle" ||
+			this.#dictationStarting ||
+			this.#liveCommandController.active ||
+			!cfgSttEnabled.get(settings)
+		)
+			return;
+		await this.#readySTTController()?.start(this.composer, this.#dictationCallbacks(this.composer, false, true));
 	}
 
 	/** The composer microphone: start a draft-only capture, or stop (or cancel the start of) the running one. */
@@ -7632,13 +7662,15 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	/** Callbacks for a capture dictating into `target` (the mic glyph replaces its cursor meanwhile). */
-	#dictationCallbacks(target: DictationTarget, manualSubmit = false): SttCallbacks {
-		const wakeListening = !manualSubmit && cfgSttWakePhrase.get(this.settings).trim().length > 0;
+	#dictationCallbacks(target: DictationTarget, manualSubmit = false, continuous = false): SttCallbacks {
+		const listening = continuous && !manualSubmit;
 		return {
 			manualSubmit,
-			acceptInput: () =>
+			continuous: listening,
+			// The composer must hold exactly what dictation last left there; anything else is the user's.
+			acceptInput: expectedText =>
 				target === this.composer &&
-				this.composer.text().length === 0 &&
+				this.composer.text() === expectedText &&
 				!this.#isAutoSubmitBlocked() &&
 				!this.#pendingSubmittedInput &&
 				this.session.queuedMessageCount === 0 &&
@@ -7648,9 +7680,9 @@ export class InteractiveMode implements InteractiveModeContext {
 			clearStatus: () => this.#uiHelpers.clearStatus(),
 			onLevel: level => this.#frame.dictationLevel.set(meterValue(voiceEnergy(level))),
 			onStateChange: (state: SttState) => {
-				// Duck assistant speech while the user is talking; continuous wake listening must not
+				// Duck assistant speech while the user is talking; continuous listening must not
 				// duck it for its lifetime.
-				if (state === "recording" && !wakeListening) vocalizer.duck();
+				if (state === "recording" && !listening) vocalizer.duck();
 				else vocalizer.unduck();
 				if (state !== "recording") this.#frame.dictationLevel.set(0);
 				if (this.#frame.dictation.peek() !== undefined) this.#frame.dictation.set(state);
