@@ -10,6 +10,7 @@ import * as os from "node:os";
 import { Agent, type AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import type { CollabFrame } from "@oh-my-pi/pi-coding-agent/collab/protocol";
 import { CollabGuestLink } from "@oh-my-pi/pi-coding-agent/collab/guest";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -19,7 +20,15 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { tryAcquireSessionLease } from "@oh-my-pi/pi-coding-agent/session/session-storage";
 import { refreshDirsFromEnv, TempDir } from "@oh-my-pi/pi-utils";
 import { createAssistantMessage, createInMemoryAuthStorage } from "../helpers/agent-session-setup";
-import { defer, guestContext, hostContext, runDeferred, startHost, until } from "../helpers/tcodingagen21";
+import {
+	defer,
+	guestContext,
+	hostContext,
+	joinRawGuest,
+	runDeferred,
+	startHost,
+	until,
+} from "../helpers/tcodingagen21";
 import { installInMemoryRelay, uninstallInMemoryRelay } from "./helpers/in-memory-relay";
 
 // The guest writes its replica under getConfigRootDir(): keep it out of the real ~/.omp.
@@ -234,5 +243,36 @@ describe("collab host → guest: entries linked past entries guests never receiv
 		const session = await joinedGuest(manager);
 		await until(() => session.sessionManager.getEntry("m1") !== undefined, "guest never received m1");
 		expect(contextView(session.messages)).toEqual([{ role: "user", content: "under the cycle" }]);
+	});
+
+	it("links a tail-only join snapshot's entries past entries guests never receive", async () => {
+		const {
+			manager,
+			ids: [seedId],
+		} = seeded("seed");
+		const toolId = appendToolTurn(manager);
+		manager.appendMessage({ role: "user", content: "after", timestamp: 9 });
+		// A budget that holds every wire entry after the seed: the seed is cut, the tool turn kept.
+		const tail = manager.getEntries().filter(entry => entry.type === "message" && entry.id !== seedId);
+		const snapshotTailBytes = tail.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)), 0);
+		const host = await startHost(hostContext({ sessionManager: manager }));
+		const frames: CollabFrame[] = [];
+		const trainDone = Promise.withResolvers<void>();
+		await joinRawGuest(host.link, {
+			snapshotTailBytes,
+			onFrame: frame => {
+				frames.push(frame);
+				if (frame.t === "snapshot-chunk" && frame.final) trainDone.resolve();
+			},
+		});
+		await trainDone.promise;
+
+		expect(frames.find(frame => frame.t === "welcome")).toMatchObject({ historyTruncated: true });
+		const received = frames.flatMap(frame => (frame.t === "snapshot-chunk" ? frame.entries : []));
+		expect(received.map(entry => entry.id)).toEqual(tail.map(entry => entry.id));
+		// The tool result's own parent is the start record guests never get; it travels linked to the call.
+		const toolStartId = manager.getEntry(toolId)?.parentId;
+		if (!toolStartId) throw new Error("Expected the tool result's parent");
+		expect(received.find(entry => entry.id === toolId)?.parentId).toBe(manager.getEntry(toolStartId)?.parentId);
 	});
 });
