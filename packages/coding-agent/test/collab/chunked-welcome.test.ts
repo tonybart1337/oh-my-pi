@@ -117,6 +117,31 @@ describe("collab chunked welcome (#3144)", () => {
 		}
 	});
 
+	it.each([
+		// ~16 KB entries: a 100 KB budget fits six of them, not seven.
+		["only the newest entries within snapshotTailBytes", 100 * 1024, 6],
+		["at least the newest entry when it alone exceeds the budget", 1, 1],
+	])("sends %s and flags the omission", async (_case, snapshotTailBytes, kept) => {
+		const frames: CollabFrame[] = [];
+		const trainDone = Promise.withResolvers<void>();
+		await joinRawGuest(link, {
+			name: "tail",
+			snapshotTailBytes,
+			onFrame: frame => {
+				frames.push(frame);
+				if (frame.t === "snapshot-chunk" && frame.final) trainDone.resolve();
+			},
+		});
+		await trainDone.promise;
+
+		const welcome = frames.find(f => f.t === "welcome");
+		if (welcome?.t !== "welcome") throw new Error("expected welcome frame");
+		expect(welcome.historyTruncated).toBe(true);
+		expect(welcome.entryCount).toBe(kept);
+		const received = frames.flatMap(f => (f.t === "snapshot-chunk" ? f.entries : []));
+		expect(received.map(e => e.id)).toEqual(snapshot.entries.slice(-kept).map(e => e.id));
+	});
+
 	it("rejects the pending join when snapshot resume fails", async () => {
 		const failure = new Error("replica write failed during snapshot resume");
 		const writeSpy = spyOn(Bun, "write").mockRejectedValue(failure);
