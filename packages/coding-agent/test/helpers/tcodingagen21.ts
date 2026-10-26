@@ -213,11 +213,18 @@ export function linkWriteToken(link: string): string | undefined {
 
 /**
  * Join `link` as a wire-speaking guest; closed at cleanup. `writeToken`
- * overrides the link's token (`null` sends none); `onFrame` sees every frame.
+ * overrides the link's token (`null` sends none); `snapshotTailBytes` asks
+ * for a tail-only join snapshot; `onFrame` sees every frame.
  */
 export async function joinRawGuest(
 	link: string,
-	opts: { name?: string; proto?: number; writeToken?: string | null; onFrame?: (frame: CollabFrame) => void } = {},
+	opts: {
+		name?: string;
+		proto?: number;
+		writeToken?: string | null;
+		snapshotTailBytes?: number;
+		onFrame?: (frame: CollabFrame) => void;
+	} = {},
 ): Promise<RawGuest> {
 	const parsed = parseCollabLink(link);
 	if ("error" in parsed) throw new Error(parsed.error);
@@ -234,7 +241,13 @@ export async function joinRawGuest(
 		else queue.push(frame);
 	};
 	socket.onOpen = () =>
-		socket.send({ t: "hello", proto: opts.proto ?? COLLAB_PROTO, name: opts.name ?? "guest", writeToken });
+		socket.send({
+			t: "hello",
+			proto: opts.proto ?? COLLAB_PROTO,
+			name: opts.name ?? "guest",
+			writeToken,
+			snapshotTailBytes: opts.snapshotTailBytes,
+		});
 	socket.connect();
 	const next = (): Promise<CollabFrame> => {
 		const queued = queue.shift();
