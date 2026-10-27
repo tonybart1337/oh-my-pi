@@ -24,6 +24,7 @@ test("lists only saved IDs and refreshes the secret scope after a rename", async
 			keybindings: KeybindingsManager.inMemory(),
 			copyCurrentLine: noAction,
 			copyPrompt: noAction,
+			cutPrompt: noAction,
 			undo: noAction,
 			moveCursorToMessageEnd: noAction,
 			moveCursorToMessageStart: noAction,

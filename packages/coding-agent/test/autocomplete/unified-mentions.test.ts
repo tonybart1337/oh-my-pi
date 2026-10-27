@@ -604,6 +604,7 @@ describe("mention scope bar in Composer", () => {
 			keybindings: KeybindingsManager.inMemory(),
 			copyCurrentLine: noop,
 			copyPrompt: noop,
+			cutPrompt: noop,
 			undo: noop,
 			moveCursorToMessageEnd: noop,
 			moveCursorToMessageStart: noop,
