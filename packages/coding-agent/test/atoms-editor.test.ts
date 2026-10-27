@@ -20,6 +20,7 @@ function promptProvider() {
 		keybindings: KeybindingsManager.inMemory(),
 		copyCurrentLine: noop,
 		copyPrompt: noop,
+		cutPrompt: noop,
 		undo: noop,
 		moveCursorToMessageEnd: noop,
 		moveCursorToMessageStart: noop,
