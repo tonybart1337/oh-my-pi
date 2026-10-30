@@ -10,3 +10,4 @@ export * from "./publication";
 export * from "./resource-output";
 export * from "./sarif";
 export * from "./store";
+export * from "./workspace";
