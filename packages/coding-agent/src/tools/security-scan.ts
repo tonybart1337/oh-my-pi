@@ -1,11 +1,11 @@
 import { type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolResult, ToolTier } from "@oh-my-pi/pi-agent-core";
 import securityScanDescription from "../prompts/tools/security-scan.md" with { type: "text" };
-import { selectSecurityOAuthAccount } from "../security/auth";
 import {
-	CodexSecurityCloudClient,
+	type CodexSecurityCloudClient,
 	type CodexSecurityCloudConfiguration,
 	type CodexSecurityCloudStats,
+	createCodexSecurityCloudClient,
 	pullCodexSecurityCloudResults,
 } from "../security/cloud";
 import { createSecurityEvidenceId, type SecurityEvidence, type SecurityValidationStatus } from "../security/contracts";
@@ -39,6 +39,7 @@ const securityScanSchema = type({
 	"validation_summary?": "string",
 	"validation_evidence?": type({ label: "string > 0", explanation: "string" }).array(),
 	"cloud_configuration_id?": "string",
+	"cloud_provider?": "string",
 	"repository_id?": "string",
 	"repository_url?": "string",
 	"environment_id?": "string",
@@ -137,12 +138,23 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 		});
 	}
 
-	#cloudClient(credentialId?: number): CodexSecurityCloudClient {
-		const { authStorage } = this.session;
-		if (!authStorage) throw new ToolError("Codex Security cloud requires the authentication registry");
-		const sessionId = this.session.getSessionId?.() ?? undefined;
-		const account = selectSecurityOAuthAccount(authStorage, "openai-codex", credentialId, sessionId);
-		return new CodexSecurityCloudClient({ authStorage, account });
+	/** The cloud client: a stored OAuth account, else an extension's `codexSecurityCloud` proxy route. */
+	#cloudClient(params: SecurityScanParams): CodexSecurityCloudClient {
+		const { authStorage, modelRegistry } = this.session;
+		if (!authStorage || !modelRegistry) {
+			throw new ToolError("Codex Security cloud requires the session model and authentication registries");
+		}
+		try {
+			return createCodexSecurityCloudClient({
+				authStorage,
+				registry: modelRegistry,
+				credentialId: params.credential_id,
+				provider: params.cloud_provider?.trim() || undefined,
+				sessionId: this.session.getSessionId?.() ?? undefined,
+			});
+		} catch (error) {
+			throw new ToolError(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	async #run(params: SecurityScanParams, repository: string, signal?: AbortSignal): Promise<ScanOutcome> {
@@ -192,7 +204,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 				];
 			}
 			case "cloud_scans": {
-				const configurations = await this.#cloudClient(params.credential_id).listAllConfigurations(signal);
+				const configurations = await this.#cloudClient(params).listAllConfigurations(signal);
 				const lines = configurations.map(
 					item =>
 						`${item.id} ${item.currentStep ?? "unknown"} repo=${item.repositoryId} environment=${item.environmentId} ${item.repositoryUrl}`,
@@ -203,7 +215,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 				];
 			}
 			case "cloud_start": {
-				const { id, repositoryUrl } = await this.#cloudClient(params.credential_id).startScan({
+				const { id, repositoryUrl } = await this.#cloudClient(params).startScan({
 					repositoryId: requireValue(params.repository_id, "repository_id"),
 					repositoryUrl: requireValue(params.repository_url, "repository_url"),
 					environmentId: requireValue(params.environment_id, "environment_id"),
@@ -216,7 +228,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 				];
 			}
 			case "cloud_status": {
-				const stats = await this.#cloudClient(params.credential_id).getStats(
+				const stats = await this.#cloudClient(params).getStats(
 					requireValue(params.cloud_configuration_id, "cloud_configuration_id"),
 					signal,
 				);
@@ -228,7 +240,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 			case "cloud_pull": {
 				const store = await SecurityStore.openForCwd(repository, { signal });
 				const { scan, findings } = await pullCodexSecurityCloudResults({
-					client: this.#cloudClient(params.credential_id),
+					client: this.#cloudClient(params),
 					configurationId: requireValue(params.cloud_configuration_id, "cloud_configuration_id"),
 					store,
 					signal,
