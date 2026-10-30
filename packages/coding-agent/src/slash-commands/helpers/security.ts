@@ -355,17 +355,15 @@ async function updateDisposition(runtime: SlashCommandRuntime, repository: strin
 /** `/security [--repo <path>] <subcommand>`; failures are reported as `Security: <error>`. */
 async function runSecurityCommand(args: string, runtime: SlashCommandRuntime): Promise<SlashCommandResult> {
 	const option = splitRepositoryOption(args);
-	const repository = resolveSecurityRepository(
-		runtime.cwd,
-		runtime.sessionManager.getAdditionalDirectories(),
-		option.repository,
-	);
+	const repository = resolveSecurityRepository(runtime.cwd, option.repository);
 	const { verb, rest } = parseSubcommand(option.rest);
 	const openStore = () => SecurityStore.openForCwd(repository);
 	switch (verb || "scans") {
 		case "plan": {
 			const plan = await preflight(runtime, repository, rest);
-			await runtime.output(`Security plan ${plan.id} is ready. Fingerprint: ${plan.fingerprint}.`);
+			await runtime.output(
+				`Security plan ${plan.id} for ${plan.repositoryRoot} is ready. Fingerprint: ${plan.fingerprint}.`,
+			);
 			return;
 		}
 		case "scan": {
