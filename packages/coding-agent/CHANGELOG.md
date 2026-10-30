@@ -13,6 +13,7 @@
 - `#` prompt action "Cut whole prompt": copies the prompt to the clipboard and clears the composer
 - Extension providers can declare `nativeAuthApis` in `registerProvider`, so proxies that inject their own credential can run native security scans without a stored OAuth account.
 - Codex Security cloud actions work through proxies: extension providers can register a `codexSecurityCloud` route (`baseUrl`, `ownerId`), used when no `openai-codex` OAuth account is stored; `cloud_provider` (`/security cloud --provider`) chooses among several.
+- Security scans can target any Git checkout: `security_scan` takes `repository` and `/security` a leading `--repo <path>`, so an agent can scan another repository or a worktree it created for the scan. `security://scans` lists scans across the working directory and `/add-dir` workspace directories, and `security://scans/<id>` resolves a scan from any repository's store.
 
 ### Fixed
 
