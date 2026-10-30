@@ -11,6 +11,7 @@ import type { SecurityCoordinator, SecurityPreflightInput } from "../../security
 import { importCodexSecurityBundle, importSarifFile } from "../../security/importers";
 import type { SecurityTargetRequest } from "../../security/preflight";
 import { SecurityStore, writeSecurityFileAtomic } from "../../security/store";
+import { resolveSecurityRepository } from "../../security/workspace";
 import { shortenPath } from "../../utils/render-utils";
 import { parseCommandArgs } from "../../utils/command-args";
 import type { ParsedSlashCommand, SlashCommandResult, SlashCommandRuntime } from "../types";
@@ -26,11 +27,11 @@ const DISPOSITIONS: ReadonlySet<SecurityDispositionStatus> = new Set([
 	"wont_fix",
 ]);
 
-async function coordinatorFor(runtime: SlashCommandRuntime): Promise<SecurityCoordinator> {
+async function coordinatorFor(runtime: SlashCommandRuntime, repository: string): Promise<SecurityCoordinator> {
 	// Keep the scanner out of normal slash-command startup and result-only actions.
 	const { getSecurityCoordinator } = await import("../../security/coordinator");
 	return getSecurityCoordinator({
-		cwd: runtime.cwd,
+		cwd: repository,
 		settings: runtime.settings,
 		authStorage: runtime.session.modelRegistry.authStorage,
 		modelRegistry: runtime.session.modelRegistry,
@@ -40,6 +41,14 @@ async function coordinatorFor(runtime: SlashCommandRuntime): Promise<SecurityCoo
 		agentId: runtime.session.getAgentId(),
 		asyncJobManager: runtime.session.asyncJobManager,
 	});
+}
+
+/** Split a leading `--repo <path>` (one of the session's workspace roots) off the `/security` arguments. */
+function splitRepositoryOption(args: string): { repository?: string; rest: string } {
+	const match = args.match(/^\s*--repo\s+(?:"([^"]*)"|'([^']*)'|(\S+))([\s\S]*)$/);
+	if (match) return { repository: match[1] ?? match[2] ?? match[3], rest: match[4]! };
+	if (/^\s*--repo\s*$/.test(args)) throw new Error("--repo requires a path");
+	return { rest: args };
 }
 
 function requireToken(tokens: readonly string[], index: number, flag: string): string {
@@ -107,9 +116,14 @@ function parsePlanOptions(rest: string): SecurityPreflightInput {
 	return { target, knowledgeBasePaths, outputRoot, archiveExisting, credentialId };
 }
 
-async function preflight(runtime: SlashCommandRuntime, rest: string, coordinator?: SecurityCoordinator) {
+async function preflight(
+	runtime: SlashCommandRuntime,
+	repository: string,
+	rest: string,
+	coordinator?: SecurityCoordinator,
+) {
 	const input = { ...parsePlanOptions(rest), model: runtime.session.model };
-	return (coordinator ?? (await coordinatorFor(runtime))).preflight(input);
+	return (coordinator ?? (await coordinatorFor(runtime, repository))).preflight(input);
 }
 
 function scanIdFromInput(value: string): string {
@@ -127,19 +141,19 @@ function findingTarget(value: string): { uri: string; scanId: string; findingId:
 	return { uri: `security://scans/${scanId}/findings/${findingId}`, scanId, findingId };
 }
 
-async function showResource(runtime: SlashCommandRuntime, rest: string): Promise<undefined> {
+async function showResource(runtime: SlashCommandRuntime, repository: string, rest: string): Promise<undefined> {
 	const raw = rest.trim();
 	if (!raw) throw new Error("show requires a scan id or security:// URI");
 	const uri = raw.startsWith("security://") ? raw : `security://scans/${scanIdFromInput(raw)}`;
 	const handler = new SecurityProtocolHandler(undefined, () => true);
-	const resource = await handler.resolve(parseInternalUrl(uri), { cwd: runtime.cwd });
+	const resource = await handler.resolve(parseInternalUrl(uri), { cwd: repository });
 	await runtime.output(resource.content);
 }
 
-async function importResults(runtime: SlashCommandRuntime, rest: string): Promise<undefined> {
+async function importResults(runtime: SlashCommandRuntime, repository: string, rest: string): Promise<undefined> {
 	const [source] = parseCommandArgs(rest);
 	if (!source) throw new Error("import requires a SARIF file or Codex Security bundle directory");
-	const store = await SecurityStore.openForCwd(runtime.cwd);
+	const store = await SecurityStore.openForCwd(repository);
 	const absolute = path.resolve(runtime.cwd, source);
 	const stats = await fs.stat(absolute);
 	const bundle = stats.isDirectory()
@@ -149,7 +163,7 @@ async function importResults(runtime: SlashCommandRuntime, rest: string): Promis
 	await runtime.output(`Imported ${bundle.findings.length} finding(s) as security scan ${bundle.scan.id}.`);
 }
 
-async function exportResults(runtime: SlashCommandRuntime, rest: string): Promise<undefined> {
+async function exportResults(runtime: SlashCommandRuntime, repository: string, rest: string): Promise<undefined> {
 	const tokens = parseCommandArgs(rest);
 	const scanId = tokens[0];
 	if (!scanId) throw new Error("export requires <scan-id> --output <path> [--format bundle|sarif|report]");
@@ -167,7 +181,7 @@ async function exportResults(runtime: SlashCommandRuntime, rest: string): Promis
 		} else throw new Error(`Unknown export option: ${token}`);
 	}
 	if (!outputPath) throw new Error("export requires --output <path>");
-	const store = await SecurityStore.openForCwd(runtime.cwd);
+	const store = await SecurityStore.openForCwd(repository);
 	const bundle = await store.getBundle(scanIdFromInput(scanId));
 	if (!bundle) throw new Error(`Unknown security scan: ${scanId}`);
 	let content: string;
@@ -242,7 +256,7 @@ function cloudClientFor(runtime: SlashCommandRuntime, credentialId?: number): Co
 	return new CodexSecurityCloudClient({ authStorage, account });
 }
 
-async function handleCloudCommand(runtime: SlashCommandRuntime, rest: string): Promise<undefined> {
+async function handleCloudCommand(runtime: SlashCommandRuntime, repository: string, rest: string): Promise<undefined> {
 	const { verb, rest: optionsText } = parseSubcommand(rest);
 	const subcommand = verb || "scans";
 	const options = parseCloudOptions(optionsText, subcommand);
@@ -293,7 +307,7 @@ async function handleCloudCommand(runtime: SlashCommandRuntime, rest: string): P
 		}
 		case "pull": {
 			if (!options.configurationId) throw new Error("cloud pull requires a configuration id");
-			const store = await SecurityStore.openForCwd(runtime.cwd);
+			const store = await SecurityStore.openForCwd(repository);
 			const bundle = await pullCodexSecurityCloudResults({
 				client,
 				configurationId: options.configurationId,
@@ -309,7 +323,7 @@ async function handleCloudCommand(runtime: SlashCommandRuntime, rest: string): P
 	}
 }
 
-async function updateDisposition(runtime: SlashCommandRuntime, rest: string): Promise<undefined> {
+async function updateDisposition(runtime: SlashCommandRuntime, repository: string, rest: string): Promise<undefined> {
 	const [scanId, findingId, status, ...rationaleParts] = parseCommandArgs(rest);
 	if (!scanId || !findingId || !status) {
 		throw new Error("disposition requires <scan-id> <finding-id> <status> [rationale]");
@@ -317,7 +331,7 @@ async function updateDisposition(runtime: SlashCommandRuntime, rest: string): Pr
 	if (!DISPOSITIONS.has(status as SecurityDispositionStatus)) throw new Error(`Unknown disposition: ${status}`);
 	const rationale = rationaleParts.join(" ").trim();
 	if (status !== "open" && !rationale) throw new Error(`${status} requires a rationale`);
-	const store = await SecurityStore.openForCwd(runtime.cwd);
+	const store = await SecurityStore.openForCwd(repository);
 	const finding = await store.updateDisposition(scanId, findingId, {
 		status: status as SecurityDispositionStatus,
 		rationale: rationale || undefined,
@@ -327,29 +341,34 @@ async function updateDisposition(runtime: SlashCommandRuntime, rest: string): Pr
 	await runtime.output(`Finding ${finding.id} disposition is now ${finding.disposition.status}.`);
 }
 
-/** `/security <subcommand>`; failures are reported as `Security: <error>`. */
-async function runSecurityCommand(
-	verb: string,
-	rest: string,
-	runtime: SlashCommandRuntime,
-): Promise<SlashCommandResult> {
-	const openStore = () => SecurityStore.openForCwd(runtime.cwd);
+/** `/security [--repo <path>] <subcommand>`; failures are reported as `Security: <error>`. */
+async function runSecurityCommand(args: string, runtime: SlashCommandRuntime): Promise<SlashCommandResult> {
+	const option = splitRepositoryOption(args);
+	const repository = resolveSecurityRepository(
+		runtime.cwd,
+		runtime.sessionManager.getAdditionalDirectories(),
+		option.repository,
+	);
+	const { verb, rest } = parseSubcommand(option.rest);
+	const openStore = () => SecurityStore.openForCwd(repository);
 	switch (verb || "scans") {
 		case "plan": {
-			const plan = await preflight(runtime, rest);
+			const plan = await preflight(runtime, repository, rest);
 			await runtime.output(`Security plan ${plan.id} is ready. Fingerprint: ${plan.fingerprint}.`);
 			return;
 		}
 		case "scan": {
-			const coordinator = await coordinatorFor(runtime);
+			const coordinator = await coordinatorFor(runtime, repository);
 			const target = rest.trim();
-			const planId = target.startsWith("secplan_") ? target : (await preflight(runtime, rest, coordinator)).id;
+			const planId = target.startsWith("secplan_")
+				? target
+				: (await preflight(runtime, repository, rest, coordinator)).id;
 			const operation = await coordinator.start({ planId });
 			await runtime.output(`Security scan ${operation.scanId} started as ${operation.operationId}.`);
 			return;
 		}
 		case "status": {
-			const coordinator = await coordinatorFor(runtime);
+			const coordinator = await coordinatorFor(runtime, repository);
 			const operationId = rest.trim();
 			if (!operationId) {
 				await runtime.output(JSON.stringify(await coordinator.listOperations(), null, 2));
@@ -363,7 +382,7 @@ async function runSecurityCommand(
 		case "cancel": {
 			const operationId = rest.trim();
 			if (!operationId) throw new Error("cancel requires an operation id");
-			const coordinator = await coordinatorFor(runtime);
+			const coordinator = await coordinatorFor(runtime, repository);
 			await runtime.output(
 				(await coordinator.cancel(operationId))
 					? `Cancellation requested for ${operationId}.`
@@ -383,14 +402,20 @@ async function runSecurityCommand(
 			return;
 		}
 		case "show":
-			return showResource(runtime, rest);
+			return showResource(runtime, repository, rest);
 		case "import":
-			return importResults(runtime, rest);
+			return importResults(runtime, repository, rest);
 		case "export":
-			return exportResults(runtime, rest);
+			return exportResults(runtime, repository, rest);
 		case "validate": {
 			const { uri, scanId, findingId } = findingTarget(rest);
-			return { prompt: prompt.render(validationRequestPrompt, { findingUri: uri, scanId, findingId }).trim() };
+			// Name the repository only when `--repo` chose one; the working directory is the default.
+			const named = option.repository === undefined ? undefined : repository;
+			return {
+				prompt: prompt
+					.render(validationRequestPrompt, { findingUri: uri, scanId, findingId, repository: named })
+					.trim(),
+			};
 		}
 		case "compare": {
 			const [beforeScanId, afterScanId] = parseCommandArgs(rest);
@@ -399,12 +424,12 @@ async function runSecurityCommand(
 			return;
 		}
 		case "cloud":
-			return handleCloudCommand(runtime, rest);
+			return handleCloudCommand(runtime, repository, rest);
 		case "disposition":
-			return updateDisposition(runtime, rest);
+			return updateDisposition(runtime, repository, rest);
 		default:
 			return usage(
-				"Usage: /security <plan|scan|status|cancel|scans|cloud|show|import|export|validate|compare|disposition>",
+				"Usage: /security [--repo <workspace dir>] <plan|scan|status|cancel|scans|cloud|show|import|export|validate|compare|disposition>",
 				runtime,
 			);
 	}
@@ -417,9 +442,8 @@ export async function handleSecurityCommand(
 	if (!cfgSecurityEnabled.get(runtime.settings)) {
 		return usage("Security is disabled. Enable security.enabled before using /security.", runtime);
 	}
-	const { verb, rest } = parseSubcommand(command.args);
 	try {
-		return (await runSecurityCommand(verb, rest, runtime)) ?? commandConsumed();
+		return (await runSecurityCommand(command.args, runtime)) ?? commandConsumed();
 	} catch (error) {
 		await runtime.output(`Security: ${errorMessage(error)}`);
 		return commandConsumed();

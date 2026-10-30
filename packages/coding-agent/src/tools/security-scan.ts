@@ -12,6 +12,7 @@ import { createSecurityEvidenceId, type SecurityEvidence, type SecurityValidatio
 import type { SecurityOperationSnapshot } from "../security/coordinator";
 import type { SecurityTargetRequest } from "../security/preflight";
 import { SecurityStore } from "../security/store";
+import { resolveSecurityRepository } from "../security/workspace";
 import { spawnRootSessionId } from "../task/root-session";
 import type { ToolSession } from "./index";
 import { cfgSecurityEnabled } from "./settings";
@@ -20,6 +21,7 @@ import { ToolError } from "./tool-errors";
 const securityScanSchema = type({
 	action:
 		"'preflight' | 'start' | 'status' | 'cancel' | 'validate' | 'cloud_scans' | 'cloud_start' | 'cloud_status' | 'cloud_pull'",
+	"repository?": "string",
 	"plan_id?": "string",
 	"operation_id?": "string",
 	"target_kind?": "'repository' | 'scoped_path' | 'ref_diff' | 'working_tree'",
@@ -104,11 +106,18 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 		if (!cfgSecurityEnabled.get(this.session.settings)) {
 			throw new ToolError("Security is disabled. Enable security.enabled before using security_scan.");
 		}
-		const [text, details] = await this.#run(params, signal);
+		let repository: string;
+		try {
+			repository = resolveSecurityRepository(this.session.cwd, this.session.additionalDirectories, params.repository);
+		} catch (error) {
+			throw new ToolError(error instanceof Error ? error.message : String(error));
+		}
+		const [text, details] = await this.#run(params, repository, signal);
 		return { content: [{ type: "text", text }], details: { action: params.action, ...details } };
 	}
 
-	async #coordinator() {
+	/** The coordinator of `repository`: the working directory or a workspace directory checkout. */
+	async #coordinator(repository: string) {
 		const { modelRegistry, authStorage } = this.session;
 		if (!modelRegistry || !authStorage) {
 			throw new ToolError("Security scan requires the session model and authentication registries");
@@ -116,7 +125,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 		// Only local operation actions need the coordinator and its scan runtime.
 		const { getSecurityCoordinator } = await import("../security/coordinator");
 		return getSecurityCoordinator({
-			cwd: this.session.cwd,
+			cwd: repository,
 			settings: this.session.settings,
 			authStorage,
 			modelRegistry,
@@ -136,11 +145,12 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 		return new CodexSecurityCloudClient({ authStorage, account });
 	}
 
-	async #run(params: SecurityScanParams, signal?: AbortSignal): Promise<ScanOutcome> {
+	async #run(params: SecurityScanParams, repository: string, signal?: AbortSignal): Promise<ScanOutcome> {
+		const repositoryArg = params.repository?.trim() ? ` repository=${repository}` : "";
 		switch (params.action) {
 			case "preflight": {
 				const model = this.session.getActiveModel?.();
-				const coordinator = await this.#coordinator();
+				const coordinator = await this.#coordinator(repository);
 				const plan = await coordinator.preflight({
 					target: targetFromParams(params),
 					knowledgeBasePaths: params.knowledge_base_paths,
@@ -151,18 +161,21 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 					signal,
 				});
 				return [
-					`Security plan ${plan.id} is ready. Fingerprint: ${plan.fingerprint}. Start it with action=start and plan_id=${plan.id}.`,
+					`Security plan ${plan.id} is ready. Fingerprint: ${plan.fingerprint}. Start it with action=start${repositoryArg} plan_id=${plan.id}.`,
 					{ plan: { id: plan.id, fingerprint: plan.fingerprint } },
 				];
 			}
 			case "start": {
-				const coordinator = await this.#coordinator();
+				const coordinator = await this.#coordinator(repository);
 				const operation = await coordinator.start({ planId: requireValue(params.plan_id, "plan_id") });
-				return [`Security scan ${operation.scanId} started as ${operation.operationId}.`, { operation }];
+				return [
+					`Security scan ${operation.scanId} started as ${operation.operationId}${repositoryArg}.`,
+					{ operation },
+				];
 			}
 			case "status": {
 				const operationId = requireValue(params.operation_id, "operation_id");
-				const operation = await (await this.#coordinator()).status(operationId);
+				const operation = await (await this.#coordinator(repository)).status(operationId);
 				if (!operation) throw new ToolError(`Unknown security operation: ${operationId}`);
 				return [
 					`Security scan ${operation.scanId}: ${operation.phase}; ${operation.findingCount} finding(s).`,
@@ -171,7 +184,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 			}
 			case "cancel": {
 				const operationId = requireValue(params.operation_id, "operation_id");
-				const coordinator = await this.#coordinator();
+				const coordinator = await this.#coordinator(repository);
 				const cancelled = await coordinator.cancel(operationId);
 				return [
 					cancelled ? `Cancellation requested for ${operationId}.` : `No running operation ${operationId}.`,
@@ -213,7 +226,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 				];
 			}
 			case "cloud_pull": {
-				const store = await SecurityStore.openForCwd(this.session.cwd, { signal });
+				const store = await SecurityStore.openForCwd(repository, { signal });
 				const { scan, findings } = await pullCodexSecurityCloudResults({
 					client: this.#cloudClient(params.credential_id),
 					configurationId: requireValue(params.cloud_configuration_id, "cloud_configuration_id"),
@@ -231,7 +244,7 @@ export class SecurityScanTool implements AgentTool<typeof securityScanSchema, Se
 				const status = params.validation_status;
 				if (!status) throw new ToolError("validation_status is required for this action");
 				const summary = requireValue(params.validation_summary, "validation_summary");
-				const store = await SecurityStore.openForCwd(this.session.cwd, { signal });
+				const store = await SecurityStore.openForCwd(repository, { signal });
 				const finding = await store.getFinding(scanId, findingId);
 				if (!finding) throw new ToolError(`Unknown security finding: ${findingId}`);
 				const evidenceBase = finding.evidence.length;
