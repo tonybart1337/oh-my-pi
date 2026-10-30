@@ -27,6 +27,7 @@
 - Added `stt.confirm` spoken draft replies: “send”/“yes”/“yep” submits, “reset”/“start over” clears, “continue” resumes dictating into the draft, longer speech appends, ambiguous replies go to the judge
 - `#` prompt action "Cut whole prompt": copies the prompt to the clipboard and clears the composer
 - Extension providers can declare `nativeAuthApis` in `registerProvider`, so proxies that inject their own credential can run native security scans without a stored OAuth account.
+- Codex Security cloud actions work through proxies: extension providers can register a `codexSecurityCloud` route (`baseUrl`, `ownerId`), used when no `openai-codex` OAuth account is stored; `cloud_provider` (`/security cloud --provider`) chooses among several.
 
 ### Fixed
 
