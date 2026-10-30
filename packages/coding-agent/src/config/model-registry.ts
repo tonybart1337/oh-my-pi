@@ -756,6 +756,9 @@ export class ModelRegistry {
 	// An endpoint override registered without models survives replacement of the
 	// fixed models; a gateway URL supplied by those models' registration does not.
 	#independentRuntimeRoutes = new Map<string, Pick<ProviderOverride, "baseUrl" | "transport">>();
+	// `registerProvider({ nativeAuthApis })`: APIs whose transport owns the
+	// credential (no stored account), e.g. a proxy that injects the real key.
+	#runtimeNativeAuthApis: Map<string, readonly Api[]> = new Map();
 	// Command-backed values from registerProvider (apiKey + provider/model
 	// headers). Separate from #commandConfigsByProvider because static reload
 	// rebuilds that map from models.yml only; runtime entries must survive.
@@ -5962,8 +5965,17 @@ export class ModelRegistry {
 		return this.authStorage.credentials.hasSubscription(model.provider);
 	}
 
+	/**
+	 * APIs whose transport resolves credentials without a stored account: the
+	 * extension registration's declaration, else the built-in provider definition's.
+	 */
+	nativeAuthApis(provider: string): readonly string[] | undefined {
+		return this.#runtimeNativeAuthApis.get(provider) ?? getProviderDefinition(provider)?.nativeAuthApis;
+	}
+
 	#clearRuntimeProviderState(providerName: string): void {
 		this.#runtimeProviderApiKeys.delete(providerName);
+		this.#runtimeNativeAuthApis.delete(providerName);
 		this.#runtimeProviderOverrides.delete(providerName);
 		this.#independentRuntimeRoutes.delete(providerName);
 		this.#runtimeCommandConfigsByProvider.delete(providerName);
@@ -6259,6 +6271,8 @@ export class ModelRegistry {
 				transport: transport ?? independent?.transport,
 			});
 		}
+		if (config.nativeAuthApis?.length) this.#runtimeNativeAuthApis.set(providerName, config.nativeAuthApis);
+		else this.#runtimeNativeAuthApis.delete(providerName);
 
 		if (config.models && config.models.length > 0) {
 			// Build model overlays that persist across refresh() cycles
@@ -6786,6 +6800,8 @@ export interface ProviderConfigInput {
 	 * values of known ones still fail. `rules` wins where both name a directive.
 	 */
 	optionalRules?: Readonly<Record<string, unknown>>;
+	/** APIs whose transport resolves credentials without a stored account (see the extension `ProviderConfig`). */
+	nativeAuthApis?: Api[];
 	oauth?: {
 		name: string;
 		login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials | string>;
