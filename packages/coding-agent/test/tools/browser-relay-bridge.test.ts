@@ -2650,6 +2650,7 @@ describe("RelayBridge page overlay", () => {
 			relayConnected: true,
 			inputRequired: false,
 			busy: true,
+			runningSubagents: 0,
 			access: "control" as const,
 		};
 		const installs = [{ dir: "/Users/me/omp-extension", version: "15.0.0", missing: false }];
@@ -2684,8 +2685,13 @@ describe("RelayBridge page overlay", () => {
 		calls.forEach((call, i) => fromExt(bridge, ext, { t: "call", id: i + 1, call }));
 		await flush();
 		const results = ext.messages.flatMap(msg => (msg.t === "callResult" ? [msg] : [])).sort((a, b) => a.id - b.id);
-		// The panel sees neither the participant count nor the relay link.
-		const { participants: _participants, relayConnected: _relayConnected, ...panelHost } = host;
+		// The panel sees neither the participant count, the relay link, nor the running subagents.
+		const {
+			participants: _participants,
+			relayConnected: _relayConnected,
+			runningSubagents: _runningSubagents,
+			...panelHost
+		} = host;
 		expect(results).toEqual([
 			{ t: "callResult", id: 1, ok: true, result: [panelHost] },
 			{ t: "callResult", id: 2, ok: true, result: { url: "https://my.omp.sh/#room=abc&token=def" } },
