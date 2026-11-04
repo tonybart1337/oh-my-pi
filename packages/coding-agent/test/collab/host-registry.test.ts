@@ -25,6 +25,7 @@ import { CollabSocket } from "@oh-my-pi/pi-coding-agent/collab/relay-client";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -587,6 +588,26 @@ describe("collab host registry lifecycle (#6099)", () => {
 		expect((await listed())[0]?.inputKind).toBe("dialog");
 		dialog.abort();
 		expect((await listed())[0]).toMatchObject({ inputRequired: false, inputKind: null });
+	});
+
+	it("reports subagents that keep running after the spawning turn ends", async () => {
+		AgentRegistry.resetGlobalForTests();
+		try {
+			const { ctx, state } = makeHostContext();
+			await start(ctx, { instanceId: "subagent-host" });
+			const agents = AgentRegistry.global();
+			agents.register({ id: "Main", displayName: "Main", kind: "main", session: null });
+			agents.register({ id: "Worker", displayName: "Worker", kind: "sub", session: null });
+			agents.register({ id: "Done", displayName: "Done", kind: "sub", session: null, status: "idle" });
+
+			state.isStreaming = false;
+			expect((await listed())[0]).toMatchObject({ busy: false, runningSubagents: 1 });
+
+			agents.setStatus("Worker", "idle");
+			expect((await listed())[0]!.runningSubagents).toBe(0);
+		} finally {
+			AgentRegistry.resetGlobalForTests();
+		}
 	});
 
 	it("suspends mirroring and discovery while another session is active and resumes when the switch rolls back", async () => {
