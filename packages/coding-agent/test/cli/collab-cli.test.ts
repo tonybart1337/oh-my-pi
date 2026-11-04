@@ -36,6 +36,7 @@ function host(name: string, fields: Partial<CollabHostSnapshot>): HostFixture {
 			relayConnected: false,
 			inputRequired: false,
 			busy: false,
+			runningSubagents: 0,
 			access: "view",
 			...fields,
 		},
@@ -52,6 +53,7 @@ const ALPHA = host("alpha", {
 	relayConnected: true,
 	inputRequired: true,
 	busy: true,
+	runningSubagents: 2,
 	access: "control",
 });
 const BRAVO = host("bravo", { generation: 7, startedAt: 1_700_000_100_000 });
