@@ -122,19 +122,47 @@ async function linkAlias(alias: string, target: string, relative = false): Promi
 }
 
 describe("update command plugin dispatch", () => {
-	it("routes -l to plugin upgrade and other flags to the app updater", async () => {
-		const config: CliConfig = { bin: "omp", version: "0.0.0-test", commands: new Map() };
+	const config: CliConfig = { bin: "omp", version: "0.0.0-test", commands: new Map() };
+
+	it("routes -l to plugin upgrade", async () => {
 		const pluginSpy = spyOn(pluginCli, "runPluginCommand").mockResolvedValue(undefined);
 		const updateSpy = spyOn(updateCli, "runUpdateCommand").mockResolvedValue({ kind: "current" });
 
 		await new Update(["-l"], config).run();
 		expect(pluginSpy).toHaveBeenCalledWith({ action: "upgrade", args: [], flags: {} });
 		expect(updateSpy).not.toHaveBeenCalled();
+	});
 
-		pluginSpy.mockClear();
-		await new Update(["--check", "--force"], config).run();
-		expect(updateSpy).toHaveBeenCalledWith({ force: true, check: true, channel: undefined });
+	it("routes the app update through omp-fork, never upstream's updater", async () => {
+		const pluginSpy = spyOn(pluginCli, "runPluginCommand").mockResolvedValue(undefined);
+		const updateSpy = spyOn(updateCli, "runUpdateCommand").mockResolvedValue({ kind: "current" });
+		const spawnSpy = spyOn(Bun, "spawn").mockReturnValue({ exited: Promise.resolve(0) } as Bun.Subprocess);
+		const exitCode = process.exitCode;
+
+		try {
+			await new Update(["--check"], config).run();
+			await new Update([], config).run();
+		} finally {
+			process.exitCode = exitCode;
+		}
+
+		expect(spawnSpy.mock.calls.map(([cmd]) => cmd)).toEqual([
+			["omp-fork", "status"],
+			["omp-fork", "update"],
+		]);
+		expect(updateSpy).not.toHaveBeenCalled();
 		expect(pluginSpy).not.toHaveBeenCalled();
+	});
+
+	it("rejects upstream channel and force flags in the fork build", async () => {
+		const updateSpy = spyOn(updateCli, "runUpdateCommand").mockResolvedValue({ kind: "current" });
+		const spawnSpy = spyOn(Bun, "spawn");
+
+		for (const flag of ["--force", "--canary", "--stable"]) {
+			await expect(new Update([flag], config).run()).rejects.toThrow("fork build");
+		}
+		expect(spawnSpy).not.toHaveBeenCalled();
+		expect(updateSpy).not.toHaveBeenCalled();
 	});
 });
 
