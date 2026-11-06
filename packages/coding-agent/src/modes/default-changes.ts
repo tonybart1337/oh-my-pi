@@ -16,7 +16,7 @@ import { getSeenDefaultsPath, isEnoent, isRecord, logger } from "@oh-my-pi/pi-ut
 import type { AnySetting, Setting } from "../config/registry";
 import type { Settings } from "../config/settings";
 import { cfgCompactionMethodOrder } from "../session/context-settings";
-import { cfgSteeringTarget } from "./settings";
+import { cfgStartupCheckUpdate, cfgSteeringTarget } from "./settings";
 
 /**
  * What the question tells the user, beyond the setting's name and values. Each is a sentence or two
@@ -97,6 +97,9 @@ export const DEFAULT_CHANGES: readonly DefaultChange[] = [
 	}),
 	changed(cfgCompactionMethodOrder, ["remote", "snapcompact", "handoff", "spotlight", "shake", "smolscan", "soft"], {
 		unannounced: "Only swaps two fallback methods; whoever set an order chose it deliberately and keeps it.",
+	}),
+	changed(cfgStartupCheckUpdate, true, {
+		unannounced: "The fork updates itself from upstream releases, so its update banner never applies.",
 	}),
 ];
 
