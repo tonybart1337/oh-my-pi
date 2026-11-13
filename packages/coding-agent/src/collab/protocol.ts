@@ -107,6 +107,7 @@ export type CollabFrame =
 	 * `file`: the identity of the file read, absent on an error or a start-over.
 	 */
 	| { t: "transcript"; reqId: number; text: string; newSize: number; error?: string; file?: TranscriptFileIdentity }
+	| { t: "unqueued"; reqId: number; message: { text: string; images?: ImageContent[] } | null }
 	| { t: "bye"; reason: string }
 	/** `resync`: the host no longer counts this guest as joined; the guest should send `hello` again. */
 	| { t: "error"; message: string; resync?: true };
