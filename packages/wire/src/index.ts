@@ -263,6 +263,8 @@ export interface SessionState {
 	isCompacting?: boolean;
 	/** Whether the host currently has an auto-retry in progress (backoff or retried request); absent from hosts that predate it. */
 	isRetrying?: boolean;
+	/** The host accepts the guest `retry` frame (hosts that predate it ignore the frame). */
+	guestRetry?: boolean;
 }
 
 export interface AgentSnapshot {
@@ -424,6 +426,8 @@ export type GuestFrame =
 	| { t: "resume" }
 	/** Empty Enter: interrupt a run that has queued input and continue it with that input. */
 	| { t: "deliver-queue" }
+	/** Re-attempt the last failed or aborted assistant turn, as the TUI's `app.retry` (F5) does. */
+	| { t: "retry" }
 	| { t: "agent-cmd"; cmd: "chat" | "kill" | "revive"; agentId: string; text?: string }
 	/**
 	 * `file`: the identity an earlier `transcript` reply named, sent with each read that continues from
