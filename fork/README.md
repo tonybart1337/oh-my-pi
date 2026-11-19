@@ -34,8 +34,10 @@ spacing lets a provider rate or usage limit reset in between
 failure, rebase by hand in the `tony/stable` worktree, then run `omp-fork update`. The
 agent's final summary lands in `journalctl --user -u omp-fork-resolve`.
 
-Native addons come prebuilt from npm (`@oh-my-pi/pi-natives-linux-x64@<version>`);
-they are compiled locally only when the patches touch `crates/` or `packages/natives`.
+Native addons come prebuilt from npm (`@oh-my-pi/pi-natives-linux-x64@<version>`, one
+`pi_natives.linux-x64.node` since 19.4.1); when the patches touch `crates/` or
+`packages/natives`, that addon is then compiled locally over its prebuilt one, since the
+build refuses an addon stamped with another version.
 
 ## Adding a patch
 
