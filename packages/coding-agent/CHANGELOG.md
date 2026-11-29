@@ -995,6 +995,22 @@
 - `/models` explains why a role or preset name is refused, and Tern shows the naming rule beside the field ([#21226](https://github.com/can1357/oh-my-pi/pull/21226) by [@peterrauscher](https://github.com/peterrauscher))
 - Mnemopi first-turn auto-recall no longer holds the first prompt while the embedder is busy; after 10 seconds it recalls by keyword instead ([#21173](https://github.com/can1357/oh-my-pi/issues/21173))
 - `timeout` in the bash tool waits for commands that handle its signal, and sends `KILL` only with `-k`, as GNU `timeout` does ([#21166](https://github.com/can1357/oh-my-pi/issues/21166))
+### Added
+
+- Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
+- Added opt-in local `stt.wakePhrase` listening: explicitly arm Nemotron dictation and address each utterance with a phrase, anywhere in one breath; ambient, busy/echoed, and cancelled speech is discarded
+- Added the read-only `PI_KEYBINDINGS_FILE` per-process keybindings overlay for dedicated chat controls without modifying profile keybindings
+- Added opt-in two-stage `stt.correction` review with an independently configurable judge gate and Haiku correction model, automatic configured fallbacks, original-draft preservation on failures or edits, live recognized-text preview, a status summary of corrections, and explicit Send for all processed dictation
+- Added `stt.alwaysOn` continuous listening (wake phrase or open-microphone dictation) armed at startup, with `stt.utteranceEndMs` joining segments of one utterance until the speaker pauses
+- Added `stt.confirm` spoken draft replies: “send”/“yes”/“yep” submits, “reset”/“start over” clears, “continue” resumes dictating into the draft, longer speech appends, ambiguous replies go to the judge
+- `#` prompt action "Cut whole prompt": copies the prompt to the clipboard and clears the composer
+- Extension providers can declare `nativeAuthApis` in `registerProvider`, so proxies that inject their own credential can run native security scans without a stored OAuth account.
+- Security scans can target any Git checkout: `security_scan` takes `repository` and `/security` a leading `--repo <path>`, so an agent can scan another repository or a worktree it created for the scan. `security://scans` lists scans across the working directory and `/add-dir` workspace directories, and `security://scans/<id>` resolves a scan from any repository's store.
+- Codex Security cloud actions work through proxies: extension providers can register a `codexSecurityCloud` route (`baseUrl`, `ownerId`), used when no `openai-codex` OAuth account is stored; `cloud_provider` (`/security cloud --provider`) chooses among several.
+
+### Fixed
+
+- Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 
 ## [19.4.0] - 2026-11-30
 
@@ -1248,21 +1264,5 @@
 - Fixed idle follow-ups becoming stuck after extension messages or compaction summaries.
 - Fixed resuming goals whose token budget is exhausted so they remain budget-limited, and prevented incomplete-goal reminders from asking the agent to continue while budget-limited.
 - Assistant replies show SVG fences and HTML image and page embeds inline again on terminals that support graphics ([#20508](https://github.com/can1357/oh-my-pi/issues/20508)).
-### Added
-
-- Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
-- Added opt-in local `stt.wakePhrase` listening: explicitly arm Nemotron dictation and address each utterance with a phrase, anywhere in one breath; ambient, busy/echoed, and cancelled speech is discarded
-- Added the read-only `PI_KEYBINDINGS_FILE` per-process keybindings overlay for dedicated chat controls without modifying profile keybindings
-- Added opt-in two-stage `stt.correction` review with an independently configurable judge gate and Haiku correction model, automatic configured fallbacks, original-draft preservation on failures or edits, live recognized-text preview, a status summary of corrections, and explicit Send for all processed dictation
-- Added `stt.alwaysOn` continuous listening (wake phrase or open-microphone dictation) armed at startup, with `stt.utteranceEndMs` joining segments of one utterance until the speaker pauses
-- Added `stt.confirm` spoken draft replies: “send”/“yes”/“yep” submits, “reset”/“start over” clears, “continue” resumes dictating into the draft, longer speech appends, ambiguous replies go to the judge
-- `#` prompt action "Cut whole prompt": copies the prompt to the clipboard and clears the composer
-- Extension providers can declare `nativeAuthApis` in `registerProvider`, so proxies that inject their own credential can run native security scans without a stored OAuth account.
-- Security scans can target any Git checkout: `security_scan` takes `repository` and `/security` a leading `--repo <path>`, so an agent can scan another repository or a worktree it created for the scan. `security://scans` lists scans across the working directory and `/add-dir` workspace directories, and `security://scans/<id>` resolves a scan from any repository's store.
-- Codex Security cloud actions work through proxies: extension providers can register a `codexSecurityCloud` route (`baseUrl`, `ownerId`), used when no `openai-codex` OAuth account is stored; `cloud_provider` (`/security cloud --provider`) chooses among several.
-
-### Fixed
-
-- Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 
 Older entries are archived in [packages/coding-agent/CHANGELOG.md@d2d2c7ece7dd](https://github.com/can1357/oh-my-pi/blob/d2d2c7ece7ddd3aa153a8ea7838514b91dd4f6e2/packages/coding-agent/CHANGELOG.md).
