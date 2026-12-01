@@ -250,6 +250,102 @@ describe("parseModelPattern", () => {
 		expect(route(parseModelPattern("k2.5", allModels, { usageOrder }).model)).toBe(expected);
 	});
 
+	describe("latest family selectors", () => {
+		test.each([
+			["opus", "claude-opus-5", "claude-opus-5-5"],
+			["sonnet", "claude-sonnet-4-6", "claude-sonnet-5"],
+			["haiku", "claude-haiku-4-5", "claude-haiku-5"],
+			["sol", "gpt-6.0-sol", "gpt-6.1-sol"],
+			["terra", "gpt-6.1-terra", "gpt-6.2-terra"],
+			["luna", "gpt-5.6-luna", "gpt-6.1-luna"],
+		])("%s family selectors ignore older catalog and usage precedence", (family, oldId, newId) => {
+			const models = [mk("gateway", oldId), mk("gateway", newId)];
+			const preferences = { usageOrder: [`gateway/${oldId}`] };
+			expect(parseModelPattern(family, models, preferences).model?.id).toBe(newId);
+			expect(parseModelPattern(`${family}-latest`, models, preferences).model?.id).toBe(newId);
+		});
+
+		test("numeric revisions select 6.10 over 6.9 rather than sorting as text", () => {
+			const models = [mk("gateway", "gpt-6.9-sol"), mk("gateway", "gpt-6.10-sol")];
+			expect(parseModelPattern("sol-latest", models).model?.id).toBe("gpt-6.10-sol");
+		});
+
+		test("usage and provider preferences break ties only within the newest revision", () => {
+			const models = [mk("preferred", "gpt-6.0-sol"), mk("preferred", "gpt-6.1-sol"), mk("recent", "gpt-6-1-sol")];
+			expect(route(parseModelPattern("sol", models, { providerOrder: ["preferred"] }).model)).toBe(
+				"preferred/gpt-6.1-sol",
+			);
+			const byUsage = parseModelPattern("sol", models, {
+				providerOrder: ["preferred"],
+				usageOrder: ["preferred/gpt-6.0-sol", "recent/gpt-6-1-sol"],
+			});
+			expect(route(byUsage.model)).toBe("recent/gpt-6-1-sol");
+		});
+
+		test("exact old IDs remain pinned despite a newer family revision", () => {
+			const models = [mk("gateway", "gpt-6.1-sol"), mk("gateway", "gpt-6.0-sol")];
+			expect(parseModelPattern("gateway/gpt-6.0-sol", models).model?.id).toBe("gpt-6.0-sol");
+			expect(parseModelPattern("gpt-6.0-sol", models).model?.id).toBe("gpt-6.0-sol");
+			expect(parseModelPattern("sol-latest", [...models, mk("gateway", "sol-latest")]).model?.id).toBe("sol-latest");
+		});
+
+		test("provider-qualified families neither select nor fall through to another provider", () => {
+			const models = [mk("gateway", "gpt-6.1-sol"), mk("other", "gpt-6.2-sol"), mk("unrelated", "custom-model")];
+			expect(parseModelPattern("gateway/sol", models).model?.id).toBe("gpt-6.1-sol");
+			expect(parseModelPattern("gateway/sol-latest", models).model?.provider).toBe("gateway");
+			expect(parseModelPattern("missing/sol-latest", models).model).toBeUndefined();
+			expect(parseModelPattern("unrelated/sol", models).model).toBeUndefined();
+		});
+
+		test("provider-qualified families pass the exact-id lock that near-miss ids hit", () => {
+			const models = [mk("gateway", "gpt-6.0-sol"), mk("gateway", "gpt-6.1-sol")];
+			expect(parseModelPattern("gateway/sol-latest:auto", models).model?.id).toBe("gpt-6.1-sol");
+			expect(parseModelPattern("gateway/gpt-6.1-so", models).model).toBeUndefined();
+			const modelRegistry = registryOf(models);
+			expect(cli("gateway/sol-latest", { modelRegistry }).model?.id).toBe("gpt-6.1-sol");
+			const miss = cli("gateway/gpt-6.1-so", { modelRegistry });
+			expect(miss.model).toBeUndefined();
+			expect(miss.error).toContain("Did you mean gateway/gpt-6.1-sol");
+		});
+
+		test("unavailable families skip unrelated substring matches in ordered role selectors", () => {
+			const models = [mk("gateway", "solitude-model"), mk("gateway", "custom-model")];
+			expect(parseModelPattern("sol", models).model).toBeUndefined();
+			expect(parseModelPattern("gateway/sol", models).model).toBeUndefined();
+			const result = resolveModelRoleValue("sol-latest, gateway/custom-model", models);
+			expect(result.model?.id).toBe("custom-model");
+			expect(result.matchedPatternIndex).toBe(1);
+		});
+
+		test("role family selectors preserve explicit auto effort after selecting the latest model", () => {
+			const models = [mk("agentgw-codex-main", "gpt-6.0-sol"), mk("agentgw-codex-main", "gpt-6.1-sol")];
+			const result = resolveModelRoleValue("agentgw-codex-main/sol-latest:auto", models);
+			expect(result.model?.id).toBe("gpt-6.1-sol");
+			expect(result).toMatchObject({ thinkingLevel: "auto", explicitThinkingLevel: true });
+		});
+
+		test("latest families preserve aggregator routing and explicit effort", () => {
+			const models = [opus("openrouter", "anthropic/claude-opus-5"), opus("openrouter", "anthropic/claude-opus-5.5")];
+			const result = parseModelPattern("openrouter/opus-latest@anthropic:high", models);
+			expect(result.model).toMatchObject({ provider: "openrouter", id: "anthropic/claude-opus-5.5" });
+			expect(result).toMatchObject({ upstream: "anthropic", thinkingLevel: Effort.High, explicitThinkingLevel: true });
+		});
+
+		test("provider family shorthand outgrows a legacy provider alias pin", () => {
+			const models = [opus("devin", "claude-opus-5"), opus("devin", "claude-opus-5-5")];
+			expect(parseModelPattern("devin/opus", models).model?.id).toBe("claude-opus-5-5");
+			expect(parseModelPattern("devin/claude-opus-5", models).model?.id).toBe("claude-opus-5");
+			const modelRegistry = registryOf(models);
+			expect(cli("devin/opus", { modelRegistry }).model?.id).toBe("claude-opus-5-5");
+			expect(cli("opus", { cliProvider: "devin", modelRegistry }).model?.id).toBe("claude-opus-5-5");
+		});
+
+		test("numbered family revisions outrank unversioned catalog aliases", () => {
+			const models = [opus("anthropic", "claude-opus-latest"), opus("anthropic", "claude-opus-5-5")];
+			expect(parseModelPattern("opus-latest", models).model?.id).toBe("claude-opus-5-5");
+		});
+	});
+
 	describe("provider-qualified selectors never shadow onto another provider's raw ids", () => {
 		const anthropicOpus5 = opus("anthropic", "claude-opus-5");
 		const openRouterOpus5 = opus("openrouter", "anthropic/claude-opus-5");

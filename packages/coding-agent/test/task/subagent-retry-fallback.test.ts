@@ -203,6 +203,8 @@ describe("subagent runtime model resolution", () => {
 							[primary, fallback].find(m => m.provider === provider && m.id === id),
 						hasProvider: () => true,
 						getAvailable: () => [primary, fallback],
+						getAll: () => [primary, fallback],
+						getProviderModels: (provider: string) => [primary, fallback].filter(m => m.provider === provider),
 					},
 					configWarnings: [],
 				} as unknown as TurnRecoveryHost);

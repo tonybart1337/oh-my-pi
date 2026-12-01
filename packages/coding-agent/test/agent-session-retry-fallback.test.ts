@@ -17,6 +17,7 @@ import {
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { AUTO_THINKING } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { USER_INTERRUPT_LABEL, convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
@@ -749,6 +750,29 @@ describe("AgentSession retry fallback", () => {
 		} finally {
 			handoff.resolve("## Goal\nHandle the background result");
 		}
+	});
+
+	it("retries a family-glob chain on its newest concrete target with configured auto thinking", async () => {
+		const base = bundled(MINI);
+		const old = buildModel({ ...base, id: "gpt-6.1-sol", name: "Older Sol" });
+		const latest = buildModel({ ...base, id: "gpt-6.2-sol", name: "Newest Sol" });
+		const providerModels = h.registry.getProviderModels.bind(h.registry);
+		const availableModels = h.registry.getAvailable.bind(h.registry);
+		vi.spyOn(h.registry, "getProviderModels").mockImplementation(provider =>
+			provider === "openai" ? [old, latest] : providerModels(provider),
+		);
+		vi.spyOn(h.registry, "getAvailable").mockImplementation(() => [...availableModels(), old, latest]);
+		const { session, requested } = h.fallback({
+			chains: { "anthropic/*sonnet*": ["openai/sol-latest:auto"] },
+			respond: { [SONNET]: RATE_LIMITED_ONCE },
+		});
+		session.setThinkingLevel(Effort.Low);
+
+		await turn(session, "Recover using the configured latest family");
+
+		expect(requested).toEqual([SONNET, sel(latest)]);
+		expect(session.configuredThinkingLevel()).toBe(AUTO_THINKING);
+		expect(session.isAutoThinking).toBe(true);
 	});
 
 	const SOFT_TOOL_ABORT =
