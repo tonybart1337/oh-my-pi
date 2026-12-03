@@ -11,7 +11,7 @@ function cutContext(text: string) {
 	composer.setText(text);
 	const showStatus = vi.fn();
 	const showWarning = vi.fn();
-	const ctx = { composer, showStatus, showWarning } as unknown as InteractiveModeContext;
+	const ctx = { composer, session: {}, showStatus, showWarning } as unknown as InteractiveModeContext;
 	return { controller: new InputController(ctx), composer, showStatus, showWarning };
 }
 
@@ -43,22 +43,42 @@ describe("'#' Cut whole prompt", () => {
 		expect(cutPrompt).toHaveBeenCalledTimes(1);
 	});
 
-	it("copies the composer's draft to the clipboard and clears it", () => {
+	it("copies the composer's draft to the clipboard and clears it", async () => {
 		const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(undefined);
 		const { controller, composer, showStatus } = cutContext("draft to move elsewhere");
-		controller.handleCutPrompt();
+		await controller.handleCutPrompt();
 		expect(copy).toHaveBeenCalledWith("draft to move elsewhere");
 		expect(composer.text()).toBe("");
 		expect(showStatus).toHaveBeenCalledWith("Cut: draft to move elsewhere");
 	});
 
-	it("keeps the draft when the clipboard refuses it", () => {
-		vi.spyOn(clipboard, "copyToClipboard").mockImplementation(() => {
-			throw new Error("no clipboard");
-		});
+	it("keeps the draft when the clipboard refuses it", async () => {
+		vi.spyOn(clipboard, "copyToClipboard").mockRejectedValue(new Error("no clipboard"));
 		const { controller, composer, showWarning } = cutContext("keep me");
-		controller.handleCutPrompt();
+		await controller.handleCutPrompt();
 		expect(composer.text()).toBe("keep me");
 		expect(showWarning).toHaveBeenCalledWith("Failed to copy to clipboard");
+	});
+
+	it("cuts a structured skill chip without losing its path in the clipboard payload", async () => {
+		const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(undefined);
+		const { controller, composer } = cutContext("");
+		const skill = { type: "skill", name: "demo", path: "/tmp/demo/SKILL.md" } as const;
+		composer.setRichText(["use ", skill]);
+		await controller.handleCutPrompt();
+		expect(JSON.parse(copy.mock.calls[0]![1]!.richText!).parts).toEqual(["use ", skill]);
+		expect(composer.text()).toBe("");
+	});
+
+	it("does not clear edits made while the clipboard write is pending", async () => {
+		const clipboardWrite = Promise.withResolvers<void>();
+		vi.spyOn(clipboard, "copyToClipboard").mockReturnValue(clipboardWrite.promise);
+		const { controller, composer, showStatus } = cutContext("old draft");
+		const cutting = controller.handleCutPrompt();
+		composer.setText("new draft");
+		clipboardWrite.resolve();
+		await cutting;
+		expect(composer.text()).toBe("new draft");
+		expect(showStatus).toHaveBeenCalledWith("Copied: old draft");
 	});
 });

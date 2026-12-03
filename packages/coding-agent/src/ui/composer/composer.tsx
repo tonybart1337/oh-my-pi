@@ -631,6 +631,11 @@ export class Composer {
 		return this.#text;
 	}
 
+	/** Changes when the draft is edited or replaced, even if its visible text stays the same. */
+	get draftRevision(): number {
+		return this.#revision;
+	}
+
 	/** The caret (UTF-16 offset). */
 	get cursor(): Accessor<number> {
 		return this.#cursor;

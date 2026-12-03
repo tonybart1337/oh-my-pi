@@ -3762,7 +3762,7 @@ export class InputController {
 			keybindings: this.ctx.keybindings,
 			copyCurrentLine: () => this.handleCopyCurrentLine(),
 			copyPrompt: () => this.handleCopyPrompt(),
-			cutPrompt: () => this.handleCutPrompt(),
+			cutPrompt: () => void this.handleCutPrompt(),
 			undo: () => this.ctx.composer.undo(),
 			moveCursorToMessageEnd: () => this.ctx.composer.setCursor(this.ctx.composer.text().length),
 			moveCursorToMessageStart: () => this.ctx.composer.setCursor(0),
@@ -3838,21 +3838,23 @@ export class InputController {
 		});
 	}
 
-	/** Write a safe external projection and retain the same document for terminal-only round trips. */
-	async copyRichText(rich: RichText, images?: readonly (ImageContent | undefined)[]): Promise<void> {
+	/** Write and return the safe clipboard text, retaining the document for terminal-only round trips. */
+	async copyRichText(rich: RichText, images?: readonly (ImageContent | undefined)[]): Promise<string> {
 		const obfuscator = this.ctx.session.obfuscator;
 		const safe = obfuscator?.obfuscates() ? obfuscateRichText(rich, obfuscator) : flattenRichText(rich);
 		if (!safe.some(part => typeof part !== "string")) {
+			const text = richTextToPlainCopy(safe);
+			await copyToClipboard(text);
 			this.#copiedRichText = undefined;
-			await copyToClipboard(richTextToPlainCopy(safe));
-			return;
+			return text;
 		}
 		const compacted = images ? compactImageAtoms(safe, images) : null;
 		const richText = compacted?.richText ?? safe;
 		const media = images && (compacted ? compacted.keep.map(i => images[i]) : images.slice());
 		const encoded = encodeRichTextClipboard(richText, media);
-		this.#copiedRichText = { text: encoded.text, richText, images: media };
 		await copyToClipboard(encoded.text, { html: encoded.html, richText: encoded.richtextJson });
+		this.#copiedRichText = { text: encoded.text, richText, images: media };
+		return encoded.text;
 	}
 
 	/** The composer line holding the caret: its text and its start and end offsets. */
@@ -3877,14 +3879,20 @@ export class InputController {
 	}
 
 	/** Preview only the plain, masked clipboard projection. */
-	async #copyWithPreview(rich: readonly RichTextPart[], label: string): Promise<void> {
+	async #copyWithPreview(rich: readonly RichTextPart[], label: "Copied" | "Copied line" | "Cut"): Promise<void> {
+		const cut = label === "Cut";
 		if (rich.length === 0) {
-			this.ctx.showStatus("Nothing to copy");
+			this.ctx.showStatus(cut ? "Nothing to cut" : "Nothing to copy");
 			return;
 		}
+		const composer = this.ctx.composer;
+		const revision = cut ? composer.draftRevision : undefined;
 		try {
-			await this.copyRichText(rich, this.ctx.composer.pendingImages);
-			const text = sanitizeText(this.#copiedRichText?.text ?? richTextToPlainCopy(rich));
+			const text = sanitizeText(await this.copyRichText(rich, composer.pendingImages));
+			if (cut) {
+				if (composer.draftRevision === revision) composer.setText("");
+				else label = "Copied";
+			}
 			const preview = text.length > 30 ? `${text.slice(0, 30)}…` : text;
 			this.ctx.showStatus(preview ? `${label}: ${preview}` : label);
 		} catch {
@@ -3892,23 +3900,9 @@ export class InputController {
 		}
 	}
 
-	/** Copy current prompt text to system clipboard, then clear the composer. */
-	handleCutPrompt(): void {
-		const text = this.ctx.composer.text();
-		if (!text) {
-			this.ctx.showStatus("Nothing to cut");
-			return;
-		}
-		try {
-			copyToClipboard(text);
-		} catch {
-			this.ctx.showWarning("Failed to copy to clipboard");
-			return;
-		}
-		this.ctx.composer.setText("");
-		const sanitized = sanitizeText(text);
-		const preview = sanitized.length > 30 ? `${sanitized.slice(0, 30)}...` : sanitized;
-		this.ctx.showStatus(`Cut: ${preview}`);
+	/** Copy the structured prompt to the clipboard, then clear it if the draft has not changed. */
+	handleCutPrompt(): Promise<void> {
+		return this.#copyWithPreview(this.ctx.composer.richText(), "Cut");
 	}
 
 	cycleThinkingLevel(): void {
