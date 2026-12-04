@@ -118,6 +118,9 @@
 ### Removed
 
 - Removed models their providers retired from the bundled catalog: GitHub Copilot's GPT-5.5, GPT-5.4, GPT-5.4 mini, GPT-5 mini, GPT-5.6 Terra, Grok 4.5, Claude Opus 5, Claude Opus 4.7, Gemini 3.5/3.6/3.7 Flash and Kimi K2.7 Code; eight Workers AI models on Cloudflare AI Gateway (stopped 2026-11-20); Xiaomi MiMo-V2.5 and MiMo-V2.5-Pro
+### Added
+
+- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.4.3] - 2026-12-04
 
@@ -252,9 +255,6 @@
 ### Fixed
 
 - Fixed Codex service tiers, such as Ultrafast, being hidden for accounts that support them when the first logged-in account has a plan that does not.
-### Added
-
-- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.2.0] - 2026-11-25
 
