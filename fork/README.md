@@ -32,7 +32,10 @@ runs skip. Each target tag gets 3 attempts, one per `omp-fork` run, so the 6h ti
 spacing lets a provider rate or usage limit reset in between
 (`~/.local/state/omp-fork/resolve-target` holds `<tag> <attempts>`). After the third
 failure, rebase by hand in the `tony/stable` worktree, then run `omp-fork update`. The
-agent's final summary lands in `journalctl --user -u omp-fork-resolve`.
+agent's final summary lands in `journalctl --user -u omp-fork-resolve`. The unit is
+capped at 18 GiB RAM (throttled from 14 GiB) and 4 GiB swap, and an OOM kill there ends
+only the killed process, so a runaway test run cannot exhaust the machine; the prompt
+tells the agent to run the whole suite as `bun test --parallel=8`.
 
 Native addons come prebuilt from npm (`@oh-my-pi/pi-natives-linux-x64@<version>`, one
 `pi_natives.linux-x64.node` since 19.4.1); when the patches touch `crates/` or

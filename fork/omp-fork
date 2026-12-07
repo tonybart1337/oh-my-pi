@@ -252,8 +252,13 @@ start_resolver() {
 	for var in PATH XDG_STATE_HOME ${!OMP_FORK_@}; do
 		[[ -n "${!var:-}" ]] && args+=("--setenv=$var=${!var}")
 	done
+	# The memory cap keeps a runaway test run inside this unit: an unbounded
+	# `bun test --parallel` (one worker per core) once took 25 GiB + 24 GiB swap and
+	# froze the desktop. OOMPolicy=continue lets the agent see the killed worker.
 	if systemd-run --user --quiet --collect --unit="$RESOLVE_UNIT" --property=RuntimeMaxSec=2h \
-		--property=Nice=10 "${args[@]}" -- "$(readlink -f "$0")" resolve "$target" "$attempt"; then
+		--property=Nice=10 --property=MemoryHigh=14G --property=MemoryMax=18G \
+		--property=MemorySwapMax=4G --property=OOMPolicy=continue \
+		"${args[@]}" -- "$(readlink -f "$0")" resolve "$target" "$attempt"; then
 		printf '%s %s\n' "$target" "$attempt" >"$marker"
 		notify "rebasing the patches onto $target conflicts; an agent is resolving it (attempt $attempt/$RESOLVE_ATTEMPTS, journalctl --user -u $RESOLVE_UNIT); still running $(installed_build)"
 	else
@@ -269,7 +274,7 @@ resolve_prompt() {
 
 	1. In $REPO, on a detached HEAD exactly like the script: git checkout --detach $BRANCH && git rebase --empty=drop --onto $target $base
 	2. Resolve every conflict by understanding what upstream changed (git log/diff $base..$target on the conflicting files) and what our patch intends. Keep upstream's design and re-express our patch on top of it; never drop a patch's behavior to get a clean merge. Where upstream changed an API our patch relies on, adapt both call sites and tests, and add a test when our behavior now travels a new code path.
-	3. After each resolved commit, and at the end: cd packages/coding-agent && bun run check:types && bun test test/collab. All must pass.
+	3. After each resolved commit, and at the end: cd packages/coding-agent && bun run check:types && bun test test/collab. All must pass. A whole-suite run must cap its workers: bun test --parallel=8 test/ (bare --parallel starts one per core and exhausts RAM; this unit is capped at 18 GiB, so an over-wide run gets workers OOM-killed).
 	4. Finish with: git checkout -B $BRANCH && omp-fork update. That builds, installs, and pushes; it must log "installed omp".
 	5. If upstream changed the fork in a way future rebases should know, add a short dated line to memory/omp-fork.md.
 	6. If omp-fork logs "fails to load extensions", the new build no longer bundles a module an installed extension imports (upstream moved it). Find where it lives now in $REPO/packages, fix the import in the extension's source (agent-omp-ui: ~/projects/agents/tools/crates/omp-ui/native-controls.ts, installed into every omp home's extensions/ as agent-omp-ui-controls.ts), copy it over each installed copy, and leave the source change uncommitted for Tony.
