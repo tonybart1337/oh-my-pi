@@ -380,6 +380,22 @@
 - Fixed print, RPC, ACP and SDK sessions without a UI sending background-job widget and caption model requests on `wait` or `proc://` reads (an explicit `async.widgets: true` still asks for them), and print and SDK sessions naming an untitled session after a todo replan although nothing displays the title ([#22063](https://github.com/can1357/oh-my-pi/pull/22063) by [@abilliontokens](https://github.com/abilliontokens))
 - Fixed `asyncio.run(...)` failing inside Python eval cells with "cannot be called from a running event loop" ([#21967](https://github.com/can1357/oh-my-pi/pull/21967) by [@abilliontokens](https://github.com/abilliontokens))
 - The `workflowz` notice no longer tells the model to capture work in `todo` when the session has no `todo` tool ([#21969](https://github.com/can1357/oh-my-pi/pull/21969) by [@abilliontokens](https://github.com/abilliontokens))
+### Added
+
+- Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
+- Added opt-in local `stt.wakePhrase` listening: explicitly arm Nemotron dictation and address each utterance with a phrase, anywhere in one breath; ambient, busy/echoed, and cancelled speech is discarded
+- Added the read-only `PI_KEYBINDINGS_FILE` per-process keybindings overlay for dedicated chat controls without modifying profile keybindings
+- Added opt-in two-stage `stt.correction` review with an independently configurable judge gate and Haiku correction model, automatic configured fallbacks, original-draft preservation on failures or edits, live recognized-text preview, a status summary of corrections, and explicit Send for all processed dictation
+- Added `stt.alwaysOn` continuous listening (wake phrase or open-microphone dictation) armed at startup, with `stt.utteranceEndMs` joining segments of one utterance until the speaker pauses
+- Added `stt.confirm` spoken draft replies: “send”/“yes”/“yep” submits, “reset”/“start over” clears, “continue” resumes dictating into the draft, longer speech appends, ambiguous replies go to the judge
+- `#` prompt action "Cut whole prompt": copies the prompt to the clipboard and clears the composer
+- Extension providers can declare `nativeAuthApis` in `registerProvider`, so proxies that inject their own credential can run native security scans without a stored OAuth account.
+- Security scans can target any Git checkout: `security_scan` takes `repository` and `/security` a leading `--repo <path>`, so an agent can scan another repository or a worktree it created for the scan. `security://scans` lists scans across the working directory and `/add-dir` workspace directories, and `security://scans/<id>` resolves a scan from any repository's store.
+- Codex Security cloud actions work through proxies: extension providers can register a `codexSecurityCloud` route (`baseUrl`, `ownerId`), used when no `openai-codex` OAuth account is stored; `cloud_provider` (`/security cloud --provider`) chooses among several.
+
+### Fixed
+
+- Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 
 ## [19.4.8] - 2026-12-07
 
@@ -439,22 +455,6 @@
 - Collaboration guests no longer lose entries in the Agent Hub transcript viewer when a subagent transcript is pruned ([#21460](https://github.com/can1357/oh-my-pi/pull/21460) by [@sjawhar](https://github.com/sjawhar)).
 - SDK sessions with a custom `agentDir` now save, read, and delete idle recaps in that directory’s journal. This also applies to archive `recaps()` and recap display on resume ([#20743](https://github.com/can1357/oh-my-pi/pull/20743) by [@sjawhar](https://github.com/sjawhar)).
 - Codex quota errors and other provider failures during a background compaction handoff now trigger automatic retries and model fallback ([#22023](https://github.com/can1357/oh-my-pi/issues/22023)).
-### Added
-
-- Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
-- Added opt-in local `stt.wakePhrase` listening: explicitly arm Nemotron dictation and address each utterance with a phrase, anywhere in one breath; ambient, busy/echoed, and cancelled speech is discarded
-- Added the read-only `PI_KEYBINDINGS_FILE` per-process keybindings overlay for dedicated chat controls without modifying profile keybindings
-- Added opt-in two-stage `stt.correction` review with an independently configurable judge gate and Haiku correction model, automatic configured fallbacks, original-draft preservation on failures or edits, live recognized-text preview, a status summary of corrections, and explicit Send for all processed dictation
-- Added `stt.alwaysOn` continuous listening (wake phrase or open-microphone dictation) armed at startup, with `stt.utteranceEndMs` joining segments of one utterance until the speaker pauses
-- Added `stt.confirm` spoken draft replies: “send”/“yes”/“yep” submits, “reset”/“start over” clears, “continue” resumes dictating into the draft, longer speech appends, ambiguous replies go to the judge
-- `#` prompt action "Cut whole prompt": copies the prompt to the clipboard and clears the composer
-- Extension providers can declare `nativeAuthApis` in `registerProvider`, so proxies that inject their own credential can run native security scans without a stored OAuth account.
-- Security scans can target any Git checkout: `security_scan` takes `repository` and `/security` a leading `--repo <path>`, so an agent can scan another repository or a worktree it created for the scan. `security://scans` lists scans across the working directory and `/add-dir` workspace directories, and `security://scans/<id>` resolves a scan from any repository's store.
-- Codex Security cloud actions work through proxies: extension providers can register a `codexSecurityCloud` route (`baseUrl`, `ownerId`), used when no `openai-codex` OAuth account is stored; `cloud_provider` (`/security cloud --provider`) chooses among several.
-
-### Fixed
-
-- Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 
 ## [19.4.7] - 2026-12-06
 

@@ -53,15 +53,15 @@
 - Fixed Gemini models on OpenRouter losing text that accompanies structured tool results.
 - Fixed Claude models on OpenRouter showing spurious “reasoning unavailable” messages or repeating reasoning across tool-call turns.
 - Fixed Antigravity CLI plan usage showing $0 instead of the equivalent pay-as-you-go cost based on model API list prices.
+### Added
+
+- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.4.8] - 2026-12-07
 
 ### Fixed
 
 - Fixed the thinking levels offered for local Qwen4 models on llama.cpp, LM Studio, and vLLM-compatible engines: `low`, `high`, and `xhigh` are now available instead of the previous options that included the unsupported `medium` level ([#22030](https://github.com/can1357/oh-my-pi/issues/22030)).
-### Added
-
-- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.4.7] - 2026-12-06
 
