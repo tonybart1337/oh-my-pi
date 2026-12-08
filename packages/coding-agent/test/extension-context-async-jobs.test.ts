@@ -186,6 +186,37 @@ describe("ExtensionContext.startAsyncJob", () => {
 		expect(session!.asyncJobManager!.getJob(jobId)).toMatchObject({ status: "failed", errorText: "3 tests failed" });
 	});
 
+	it("shows a started job's progress through ctx.inspectAsyncJob and lastOutputAt", async () => {
+		const ctx = await extensionContext();
+		const gate = Promise.withResolvers<string>();
+		const report = Promise.withResolvers<(text: string) => Promise<void>>();
+		const jobId = ctx.startAsyncJob!("remote build", ({ reportProgress }) => {
+			report.resolve(reportProgress);
+			return gate.promise;
+		});
+		const reportProgress = await report.promise;
+		const lastOutputAt = () => ctx.getAsyncJobSnapshot()!.running.find(row => row.id === jobId)?.lastOutputAt;
+		expect(lastOutputAt()).toBeUndefined();
+
+		const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+		await reportProgress("compiling");
+		expect(lastOutputAt()).toBe(1_000);
+		expect(ctx.inspectAsyncJob(jobId)).toMatchObject({ output: "compiling", pids: [] });
+
+		// Repeating the same text is not new output.
+		now.mockReturnValue(2_000);
+		await reportProgress("compiling");
+		expect(lastOutputAt()).toBe(1_000);
+		now.mockReturnValue(3_000);
+		await reportProgress("linking");
+		expect(lastOutputAt()).toBe(3_000);
+		expect(ctx.inspectAsyncJob(jobId)?.output).toBe("linking");
+		now.mockRestore();
+
+		expect(ctx.cancelAsyncJob(jobId)).toBe(true);
+		gate.resolve("unused");
+	});
+
 	it("gives a job started from an advisor-scoped context to the session's agent", async () => {
 		await extensionContext();
 		const advisorCtx = session!.extensionRunner!.createContext(undefined, undefined, {
