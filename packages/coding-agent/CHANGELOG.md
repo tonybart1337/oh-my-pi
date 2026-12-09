@@ -18,6 +18,7 @@
 ### Fixed
 
 - Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
+- The `/pause` sheet closes when the pause gate is released from outside it (an extension or a browser controlling the host), instead of staying open over running agents
 
 ## [19.8.14] - 2026-12-24
 
