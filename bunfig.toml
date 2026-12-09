@@ -13,6 +13,8 @@ saveTextLockfile = true
 ".lark" = "text"
 
 [test]
+# Throwaway agent dir, no live-session env (see the script).
+preload = ["./scripts/test-env.ts"]
 # bun test does NOT honor .gitignore; prune robomp's repo clones and
 # scratch dirs so a root-level `bun test` doesn't walk into them.
 #
