@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "bun:test";
+import { agentPauseGate } from "@oh-my-pi/pi-agent-core";
 import type { ReviewDiffFile } from "@oh-my-pi/pi-coding-agent/extensibility/custom-commands/bundled/annotate/annotation-types";
 import type { ExtensionRows } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/render-types";
 import type { ExtensionCustomFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
@@ -316,6 +317,24 @@ describe("sheets Tern draws", () => {
 		ui.type(ENTER);
 		await done;
 		closed();
+	});
+
+	it("closes the /pause sheet when something else releases the gate", async () => {
+		await using ui = await nativeShell(mode.shell);
+		const engaged = Promise.withResolvers<void>();
+		const stop = agentPauseGate.onChange(paused => paused && engaged.resolve());
+		const run = executeBuiltinSlashCommand("/pause", { ctx: mode });
+		await withTimeout(engaged.promise, 2000, "/pause never engaged the gate");
+		stop();
+		await Promise.resolve();
+		expectLayout(ui, "pause", "md", "center", "Paused");
+		expect(agentPauseGate.paused).toBe(true);
+
+		// A browser controlling this host resumes through the same gate.
+		agentPauseGate.resume();
+		await withTimeout(run, 2000, "the /pause sheet stayed open after the gate was released");
+		expect(mode.shell.overlays.open()).toBe(false);
+		expect(agentPauseGate.paused).toBe(false);
 	});
 
 	it("gives an extension overlay a modal bottom sheet and its view the keys", async () => {

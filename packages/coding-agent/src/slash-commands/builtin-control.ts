@@ -57,19 +57,24 @@ const PAUSE_WORK_POLL_MS = 1_000;
 
 /**
  * Engage the global pause gate and hold the fullscreen pause screen until the
- * user resumes. No-op when the gate is already engaged. Always releases the
- * gate on the way out (including teardown throws) — a leaked pause would
- * freeze every agent in the process with no UI left to release it.
+ * user resumes, here or from anything else that releases the gate (e.g. a
+ * browser controlling this host). No-op when the gate is already engaged.
+ * Always releases the gate on the way out (including teardown throws) — a
+ * leaked pause would freeze every agent in the process with no UI left to
+ * release it.
  */
 async function runPauseScreen(ctx: InteractiveModeContext): Promise<void> {
 	if (!agentPauseGate.pause()) return;
+	const resumed = Promise.withResolvers<void>();
+	const stopWatching = agentPauseGate.onChange(paused => {
+		if (!paused) resumed.resolve();
+	});
 	try {
 		const startedAt = Date.now();
 		const work = signal(pauseWorkStatus(ctx.session), {
 			equals: (a, b) => a.unsettledTurns === b.unsettledTurns && a.unfinishedJobs === b.unfinishedJobs,
 		});
 		const timer = setInterval(() => work.set(pauseWorkStatus(ctx.session)), PAUSE_WORK_POLL_MS);
-		const resumed = Promise.withResolvers<void>();
 		await presentFullscreen(ctx.shell, () => ({
 			view: () =>
 				PauseScreen({
@@ -83,9 +88,12 @@ async function runPauseScreen(ctx: InteractiveModeContext): Promise<void> {
 			dispose: () => clearInterval(timer),
 		}));
 	} finally {
+		stopWatching();
 		const heldMs = agentPauseGate.resume();
 		if (heldMs !== undefined) {
 			ctx.showStatus(`Resumed after ${formatCoarseDuration(heldMs)} — agents are running again.`);
+		} else {
+			ctx.showStatus("Resumed elsewhere — agents are running again.");
 		}
 	}
 }
