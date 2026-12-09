@@ -24,6 +24,9 @@
 ### Fixed
 
 - Google AI Ultra sessions now retain up to 200 images per request and preserve full 80-frame snapcompact archives, accounting for images at the measured billing rate of 1,089 tokens each ([#22388](https://github.com/can1357/oh-my-pi/pull/22388) by [@will-bogusz](https://github.com/will-bogusz)).
+### Added
+
+- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.4.10] - 2026-12-09
 
@@ -45,9 +48,6 @@
 - Muse Ember models on OpenCode Go and Zen now use the Responses API with the `minimal` to `max` reasoning effort ladder, preventing early stops on multi-turn tool calls ([#22339](https://github.com/can1357/oh-my-pi/pull/22339) by [@beefsack](https://github.com/beefsack))
 - Fixed HTTP 400 validation errors on tool calls from OpenCode Go’s SubQ Savant 1.4 by switching it to the Responses API ([#22137](https://github.com/can1357/oh-my-pi/pull/22137) by [@evilmash](https://github.com/evilmash)).
 - The free SubQ Savant 1.4 model on OpenCode Go now supports `low`, `high`, and `max` reasoning effort, with `high` as the default. Selecting `max` no longer silently uses a lower level ([#22272](https://github.com/can1357/oh-my-pi/issues/22272), [#22326](https://github.com/can1357/oh-my-pi/pull/22326) by [@thekitaev](https://github.com/thekitaev)).
-### Added
-
-- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.4.9] - 2026-12-08
 
