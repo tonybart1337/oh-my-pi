@@ -13,8 +13,9 @@ saveTextLockfile = true
 ".lark" = "text"
 
 [test]
-# Keep the shell's PI_CONFIG_FILES overlays out of test processes (packages/coding-agent/test/preload.ts).
-preload = ["./packages/coding-agent/test/preload.ts"]
+# Keep the shell's PI_CONFIG_FILES overlays out of test processes (packages/coding-agent/test/preload.ts), and run
+# them against a throwaway agent dir with no live-session env (scripts/test-env.ts).
+preload = ["./packages/coding-agent/test/preload.ts", "./scripts/test-env.ts"]
 # bun test does NOT honor .gitignore; prune build outputs and scratch
 # dirs so a root-level `bun test` doesn't walk into them.
 #
