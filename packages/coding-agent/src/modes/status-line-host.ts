@@ -34,9 +34,9 @@ import { usageRefreshIntervalMs } from "../config/model-settings";
 export type StatusLineHostSession = StatusLineSession &
 	Partial<Pick<AgentSession, "settings" | "modelRegistry" | "sessionId" | "fetchUsageReports">>;
 
-/** Application policy and runtime services consumed by the portable status renderer. */
-export const statusLineHost: StatusLineHost<StatusLineHostSession> = {
-	getSettings: () => ({
+/** Shared by the local session and read-only terminal clients. */
+export function statusLinePreferences(settings: Settings) {
+	return {
 		preset: cfgStatusLinePreset.get(settings),
 		leftSegments: cfgStatusLineLeftSegments.get(settings),
 		rightSegments: cfgStatusLineRightSegments.get(settings),
@@ -47,7 +47,12 @@ export const statusLineHost: StatusLineHost<StatusLineHostSession> = {
 		transparent: cfgStatusLineTransparent.get(settings),
 		compactThinkingLevel: cfgStatusLineCompactThinkingLevel.get(settings),
 		contextLine: cfgStatusLineContextLine.get(settings),
-	}),
+	};
+}
+
+/** Application policy and runtime services consumed by the portable status renderer. */
+export const statusLineHost: StatusLineHost<StatusLineHostSession> = {
+	getSettings: () => statusLinePreferences(settings),
 	gitEnabled: () => cfgGitEnabled.get(settings),
 	codexResetFireworksEnabled: () => cfgTuiCodexResetFireworks.get(settings),
 	// Read per frame: skip the `settings` proxy trap and hit the instance getter directly.

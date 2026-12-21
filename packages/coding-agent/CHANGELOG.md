@@ -5,6 +5,7 @@
 ### Added
 
 - Added a shared headless host for trusted local sessions with independent terminal views, per-session pause, automatic wake on send and rolling upgrades. Idle conversations can sleep after five minutes even when left open.
+- Shared terminals now use OMP's interactive welcome, composer, status bar, formatted messages and tool cards.
 - Dedicated profile runtimes reject sessions from other profiles. Kubernetes hosts use the profile's gateway bindings and private relay.
 - Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
 - Added opt-in local `stt.wakePhrase` listening: explicitly arm Nemotron dictation and address each utterance with a phrase, anywhere in one breath; ambient, busy/echoed, and cancelled speech is discarded

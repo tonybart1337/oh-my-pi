@@ -1,16 +1,38 @@
 /** @jsxImportSource @oh-my-pi/pi-tui */
-/** A disposable view of a shared session. No local agent, settings, credentials or replica file. */
+/** A disposable OMP view: read-only display settings, no local agent, credentials or replica file. */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { batch, createSurface, For, type KeyEvent, settle, Show, signal, startHost, type UiNode } from "@oh-my-pi/pi-tui";
+import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import * as vcs from "@oh-my-pi/pi-natives/vcs";
+import { batch, computed, effect, type KeyEvent, Show, signal } from "@oh-my-pi/pi-tui";
 import { normalizeLineEndings, shortenHomeIn, stripControl } from "@oh-my-pi/pi-tui/text/sanitize";
 import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
-import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
+import { VERSION } from "@oh-my-pi/pi-utils/dirs";
 import { isEnoent } from "@oh-my-pi/pi-utils/fs-error";
 import type { AgentEvent, HostFrame, SessionEntry, SessionState, WireMessage } from "@oh-my-pi/pi-wire";
+import { CombinedAutocompleteProvider, type SlashCommand } from "../autocomplete/autocomplete";
 import { importRoomKey } from "../collab/crypto";
 import { COLLAB_PROTO, type CollabUiRequest, parseCollabLink } from "../collab/protocol";
 import { CollabSocket } from "../collab/relay-client";
+import { KeybindingsManager, setKeybindings } from "../config/keybindings/keybindings";
+import { Settings } from "../config/settings";
+import { composerBorderColor } from "../modes/interactive/border-color";
+import { AppFrame } from "../modes/interactive/frame";
+import { predictedStatusLine } from "../modes/interactive/status-prediction";
+import {
+	cfgAutocompleteMaxVisible, cfgComposerShape, cfgGitEnabled, cfgShowHardwareCursor, cfgStartupQuiet,
+	cfgTuiImeSafeCursor, cfgTuiResizeScrollback, cfgTuiScreen, cfgTuiVimMode, themePreferences,
+} from "../modes/settings";
+import { statusLinePreferences } from "../modes/status-line-host";
+import type { TranscriptBlock } from "../ui/shell";
+import type { StatusFacts } from "../ui/status/facts";
+import "../ui/styles/messages";
+import "../ui/styles/tools";
+import { initTheme } from "../ui/theme/service";
+import "../ui/tools";
+import { AssistantMessageBlock } from "../ui/transcript/messages/assistant-message";
+import { UserMessage } from "../ui/transcript/messages/user-message";
+import { ToolBlock, ToolCall, type ToolCallResult } from "../ui/transcript/tool-block";
 
 const [, , initialSocket, id] = Bun.argv;
 const token = process.env.AGENT_OMP_GUEST_TOKEN;
@@ -64,8 +86,24 @@ const done = Promise.withResolvers<void>();
 const connection = signal("connecting");
 const state = signal<SessionState | undefined>(undefined);
 const paused = signal(false);
-const draft = signal("");
-const cursor = signal(0);
+const settings = await Settings.loadReadOnly();
+initTheme(themePreferences(settings));
+setKeybindings(KeybindingsManager.create());
+const app = new AppFrame({
+	version: VERSION,
+	shape: cfgComposerShape.get(settings),
+	quiet: cfgStartupQuiet.get(settings),
+	intro: true,
+	vim: cfgTuiVimMode.get(settings),
+	autocompleteMaxVisible: cfgAutocompleteMaxVisible.get(settings),
+	hardwareCursor: cfgShowHardwareCursor.get(settings),
+	imeSafeCursor: cfgTuiImeSafeCursor.get(settings),
+});
+app.screen.set(cfgTuiScreen.get(settings));
+const { composer, shell } = app;
+const { transcript } = shell;
+const draft = composer.text;
+const cursor = composer.cursor;
 const notice = signal("");
 const dialog = signal<CollabUiRequest | undefined>(undefined);
 const pending = new Map<number, CollabUiRequest>();
@@ -90,63 +128,107 @@ function content(value: WireMessage["content"]): string {
 	}).join("\n");
 }
 
-function messageText(message: WireMessage): string {
-	const body = content(message.content);
-	switch (message.role) {
-		case "assistant": return `Assistant › ${body}${message.errorMessage ? `\n${message.errorMessage}` : ""}`;
-		case "user": return `You › ${body}`;
-		case "developer": return `Developer › ${body}`;
-		case "toolResult": return `${message.toolName} ${message.isError ? "failed" : "done"} › ${body}`;
-		default: return "";
-	}
+const replayed: string[] = [];
+const tools = new Map<string, { call: ToolCall; block: TranscriptBlock }>();
+const streaming = signal<AssistantMessage | undefined>(undefined);
+let liveReply: TranscriptBlock | undefined;
+const hideThinking = signal(false);
+const expanded = signal(false);
+const usage = signal<StatusFacts["usage"]>({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, premiumRequests: 0, cost: 0 });
+
+function showText(text: string): void {
+	transcript.settle(transcript.append(() => <text wrap="word" text={clean(text)} />));
 }
 
-interface Block { text: string; entryId?: string }
-const history = signal<readonly Block[]>([]);
-const streaming = signal("");
-const tools = new Map<string, string>();
-const running = signal("");
+function showTool(id: string, name: string, args: unknown, timestamp?: number) {
+	const existing = tools.get(id);
+	if (existing) return existing;
+	let call!: ToolCall;
+	const block = transcript.append(() => {
+		call = new ToolCall({ id, name, args, timestamp });
+		call.setArgsComplete();
+		effect(() => call.setExpanded(expanded()));
+		return <ToolBlock call={call} />;
+	});
+	const mounted = { call, block };
+	tools.set(id, mounted);
+	return mounted;
+}
 
-function entryBlock(entry: SessionEntry): Block | undefined {
-	let text: string;
+function endStream(): void {
+	if (liveReply) transcript.remove(liveReply);
+	liveReply = undefined;
+	streaming.set(undefined);
+}
+
+function finishTools(): void {
+	for (const { block } of tools.values()) transcript.settle(block);
+	tools.clear();
+}
+
+function present(entry: SessionEntry): void {
+	replayed.push(entry.id);
 	switch (entry.type) {
-		case "message": text = messageText(entry.message); break;
 		case "custom_message":
-			if (!entry.display) return;
-			text = `${entry.customType} › ${content(entry.content)}`;
-			break;
-		case "compaction": case "branch_summary": text = `Summary › ${entry.summary}`; break;
+			if (entry.display) showText(`${entry.customType} › ${content(entry.content)}`);
+			return;
+		case "compaction": case "branch_summary": showText(`Summary › ${entry.summary}`); return;
+		case "message": break;
 		default: return;
 	}
-	if (text) return { text: clean(text), entryId: entry.id };
-}
-
-// Only entries become permanent. The host can coalesce updates; each carries the entire partial message.
-function eventReceived(event: AgentEvent): void {
-	switch (event.type) {
-		case "message_update": streaming.set(clean(messageText(event.message))); break;
-		case "message_end": streaming.set(""); break;
-		case "tool_execution_start":
-			tools.set(event.toolCallId, clean(`${event.toolName} › ${event.intent ?? JSON.stringify(event.args)}`));
-			running.set([...tools.values()].join("\n"));
-			break;
-		case "tool_execution_update": {
-			const partial = event.partialResult as { content?: WireMessage["content"] } | null;
-			if (!partial?.content) break;
-			tools.set(event.toolCallId, clean(`${event.toolName} › ${content(partial.content)}`));
-			running.set([...tools.values()].join("\n"));
+	const message = entry.message;
+	switch (message.role) {
+		case "user": {
+			const richText = message.richText ?? [clean(content(message.content))];
+			transcript.settle(transcript.append(() => <UserMessage model={{ richText, timestamp: message.timestamp, synthetic: message.synthetic }} />));
 			break;
 		}
-		case "tool_execution_end":
-			tools.delete(event.toolCallId);
-			running.set([...tools.values()].join("\n"));
+		case "developer": showText(content(message.content)); break;
+		case "assistant": {
+			endStream();
+			// The collab host sends the original message envelope. WireMessage declares only the portable subset.
+			const reply = message as AssistantMessage;
+			if (message.content.some(part => part.type !== "toolCall") || message.errorMessage) {
+				transcript.settle(transcript.append(() => <AssistantMessageBlock model={{ message: reply, finalized: true, hideThinking, expandThinking: expanded }} />));
+			}
+			for (const part of message.content) {
+				if (part.type === "toolCall") showTool(part.id, part.name, part.arguments, message.timestamp);
+			}
+			const u = message.usage;
+			if (u) usage.update(prev => ({ ...prev, input: prev.input + u.input, output: prev.output + u.output,
+				cacheRead: prev.cacheRead + u.cacheRead, cacheWrite: prev.cacheWrite + u.cacheWrite, cost: prev.cost + u.cost.total }));
 			break;
-		case "agent_end":
-			streaming.set("");
-			tools.clear();
-			running.set("");
+		}
+		case "toolResult": {
+			const { call, block } = showTool(message.toolCallId, message.toolName, {});
+			call.updateResult(message, false, message.timestamp);
+			transcript.settle(block);
+			tools.delete(message.toolCallId);
 			break;
-		case "notice": notice.set(clean(event.message)); break;
+		}
+	}
+}
+
+function eventReceived(event: AgentEvent): void {
+	switch (event.type) {
+		case "message_update":
+			if (event.message.role !== "assistant") break;
+			streaming.set(event.message as AssistantMessage);
+			liveReply ??= transcript.append(() => <AssistantMessageBlock model={{ message: streaming, transient: true, hideThinking, expandThinking: expanded }} />);
+			break;
+		case "message_end": endStream(); break;
+		case "tool_execution_start":
+			showTool(event.toolCallId, event.toolName, event.args).call.setExecutionStarted();
+			break;
+		case "tool_execution_update": {
+			const partial = event.partialResult as ToolCallResult | null;
+			if (partial?.content) tools.get(event.toolCallId)?.call.updateResult(partial, true);
+			break;
+		}
+		case "agent_end": endStream(); finishTools(); break;
+		case "notice":
+			if (event.source !== "collab" || event.level !== "info") notice.set(clean(event.message));
+			break;
 		case "auto_retry_start": notice.set(clean(`Retry ${event.attempt}/${event.maxAttempts}: ${event.errorMessage}`)); break;
 		case "auto_retry_end": notice.set(clean(event.finalError ?? "")); break;
 	}
@@ -161,8 +243,8 @@ function nextDialog(): void {
 	}
 	dialog.set(next);
 	const text = next?.kind === "editor" ? stripControl(next.prefill ?? "") : next ? "" : savedDraft;
-	draft.set(text);
-	cursor.set(next ? text.length : savedCursor);
+	composer.setText(text);
+	composer.setCursor(next ? text.length : savedCursor);
 }
 
 function question(request: CollabUiRequest): string {
@@ -194,7 +276,7 @@ async function control(target: Room, command: string): Promise<void> {
 		output = ["/status · /models · /usage · /abort · /retry · /detach · /exit closes the session · Ctrl+Enter queues · // sends a literal slash",
 			...controls.commands.map(item => `/${item.name} ${item.usage} — ${item.description}`)].join("\n");
 	} else if (reply.usage) output = JSON.stringify(reply.usage, null, 2);
-	if (output) history.update(items => [...items, { text: clean(output) }]);
+	if (output) showText(output);
 }
 
 async function submit(input: string, position: number, queue: boolean): Promise<void> {
@@ -236,8 +318,8 @@ async function submit(input: string, position: number, queue: boolean): Promise<
 			savedDraft = restored;
 			savedCursor = caret;
 		} else {
-			draft.set(restored);
-			cursor.set(caret);
+			composer.setText(restored);
+			composer.setCursor(caret);
 		}
 		notice.set(clean(`${String(error)} · draft retained · check history before resending`));
 	}
@@ -250,6 +332,18 @@ function keyPressed(key: KeyEvent): boolean {
 	const enter = key.id === "enter" || key.id === "ctrl+enter";
 	if (key.id === "ctrl+d") {
 		done.resolve();
+		return true;
+	}
+	if (composer.completing() && (key.id === "escape" || key.id === "enter")) return false;
+	if (key.id === "ctrl+t") { hideThinking.update(value => !value); return true; }
+	if (key.id === "ctrl+o") { expanded.update(value => !value); return true; }
+	if (key.id === "alt+up" && !request && !connection()) {
+		const queue = state()?.queue;
+		if (!queue) return false;
+		const kind = queue.followUp.length ? "followUp" : "steering";
+		const text = queue[kind].at(-1);
+		if (!text || (kind === "steering" && queue.steering.length <= queue.liveSteered)) return false;
+		if (!room?.socket.send({ t: "unqueue", queue: kind, text, reqId: ++takeBack })) notice.set("Queue not changed");
 		return true;
 	}
 	if (!cancel && !enter) return false;
@@ -284,54 +378,76 @@ function keyPressed(key: KeyEvent): boolean {
 		if (state()?.queuedMessageCount && !room?.socket.send({ t: "deliver-queue" })) notice.set("Not sent");
 		return true;
 	}
-	const input = draft();
-	const position = cursor();
-	draft.set("");
-	cursor.set(0);
-	void submit(input, position, key.id === "ctrl+enter");
+	if (key.id === "enter") return false;
+	queueNext = true;
+	composer.submit();
 	return true;
 }
 
-const surface = createSurface(() => ({
-	main: (
-		<>
-			<For each={history}>{block => {
-				const node = <text wrap="word" text={block.text} /> as UiNode;
-				settle(node);
-				return node;
-			}}</For>
-			<Show when={streaming}><text wrap="word" text={streaming} /></Show>
-			<Show when={running}><text wrap="word" text={running} /></Show>
-			<Show when={dialog}>{request => <text wrap="word" text={question(request)} />}</Show>
-		</>
-	),
-	dock: (
-		<col>
-			<text text={() => {
-				const current = state();
-				const activity = connection() || (paused() ? "paused" : current?.isStreaming ? "working" : "ready");
-				return clean([activity, current?.sessionName, current?.model?.id, current?.thinkingLevel,
-					current?.queuedMessageCount ? `${current.queuedMessageCount} queued` : "", current?.cwd].filter(Boolean).join(" · "));
-			}} wrap="none" />
-			<Show when={notice}><text text={notice} wrap="word" /></Show>
-			<editor text={draft} cursor={cursor} maxLines={8} prompt="› " placeholder="/help · Esc interrupts · Ctrl+D detaches"
-				onEdit={edit => {
-					if (edit.len !== draft().length) return;
-					draft.update(value => value.slice(0, edit.from) + edit.text + value.slice(edit.to));
-					cursor.set(edit.cursor);
-				}} />
-		</col>
-	),
-}));
-surface.focus(surface.dock()[0]!.children().at(-1)!);
-const host = await startHost({
-	surface,
-	theme: currentTheme,
-	// The default editor consumes Ctrl+D as forward-delete and Ctrl+Enter as newline.
-	intercept: event => event.type === "key" && (event.key.id === "ctrl+d" || event.key.id === "ctrl+enter") && keyPressed(event.key),
-	onKey: keyPressed,
+let queueNext = false;
+let takeBack = 0;
+composer.onSubmit = (input, richText) => {
+	const queue = queueNext;
+	queueNext = false;
+	if (!input.trim()) return;
+	if (input.trim() === "/detach") { done.resolve(); return; }
+	composer.addToHistory(input, richText);
+	notice.set("");
+	void submit(input, input.length, queue);
+};
+composer.addKeyHandler(keyPressed);
+shell.dock.slot("ask").set(() => <Show when={dialog}>{request => <text wrap="word" text={question(request)} />}</Show>);
+shell.dock.slot("report").set(() => <Show when={notice}><text wrap="word" text={notice} /></Show>);
+const bar = statusLinePreferences(settings);
+const initial = predictedStatusLine({ settings: bar, facts: { usingSubscription: false, autoCompact: true,
+	context: { tokens: 0, window: 0, percent: null } } }, process.cwd()).facts();
+const git = signal<StatusFacts["git"]>(undefined);
+async function updateCheckout(): Promise<void> {
+	const cwd = state()?.cwd;
+	if (!cfgGitEnabled.get(settings) || !cwd || cwd !== process.cwd()) return;
+	const repo = vcs.repoForDisplay(cwd) ?? vcs.repo(cwd);
+	if (!repo) return;
+	const [branch, status] = await Promise.all([repo.label(), repo.statusSummary()]);
+	git.set({ branch: branch ?? null, status: status ?? null, pr: null });
+}
+const startedAt = signal<number | undefined>(undefined);
+app.setStatusLine({ settings: () => bar, facts: computed(() => {
+	const current = state();
+	const model = current?.model;
+	const ctx = current?.contextUsage;
+	return { ...initial, now: Date.now(), cwd: current?.cwd ?? initial.cwd, git: git(), sessionId: id,
+		sessionName: current?.sessionName, usage: usage(), turnStartedAt: startedAt(), awaitingAnswer: !!dialog(),
+		thinkingLevel: current?.thinkingLevel,
+		model: model && { ...model, thinking: current?.thinkingLevel !== undefined, contextWindow: model.contextWindow ?? undefined },
+		context: { tokens: ctx?.tokens ?? 0, window: ctx?.contextWindow ?? model?.contextWindow ?? 0, percent: ctx?.percent ?? null },
+	};
+}) }, null);
+effect(() => {
+	const current = state();
+	composer.setBorderColor(composerBorderColor({ inputMode: undefined, vimMode: composer.vimMode(),
+		sessionName: bar.sessionAccent ? current?.sessionName : undefined, thinkingLevel: current?.thinkingLevel ?? "off" }));
+	const status = connection() || (paused() ? "paused" : "");
+	composer.setNotice(status || undefined);
+	const working = !status && current?.isStreaming;
+	if (working && !startedAt.peek()) startedAt.set(Date.now());
+	if (!working && startedAt.peek()) startedAt.set(undefined);
+	app.hud.status.row.set(working ? { kind: "working", spec: { startedAt: startedAt.peek()!, label: "Working…", interruptKey: "escape" } } : undefined);
+	const queue = current?.queue;
+	app.hud.queue.groups.set(queue ? [
+		{ kind: "steering", messages: queue.steering.map(clean) },
+		{ kind: "follow-up", messages: queue.followUp.map(clean) },
+	] : []);
 });
-let snapshot: Block[] | undefined;
+function completeCommands(controls?: ControlReply["controls"]): void {
+	const commands = new Map<string, SlashCommand>();
+	for (const name of ["help", "usage", "status", "models", "abort", "retry", "resume", "detach", "exit"]) commands.set(name, { name });
+	for (const item of controls?.commands ?? []) commands.set(item.name, { name: item.name, description: item.description });
+	for (const name of ["model", "switch"]) commands.set(name, { name, description: "Switch model", getArgumentCompletions: prefix =>
+		controls?.models.map(model => `${model.provider}/${model.id}`).filter(value => value.includes(prefix)).map(value => ({ value, label: value })) ?? null });
+	composer.setAutocomplete(new CombinedAutocompleteProvider([...commands.values()]));
+}
+completeCommands();
+let snapshot: SessionEntry[] | undefined;
 let timer: NodeJS.Timeout | undefined;
 
 function reset(status: string): void {
@@ -340,9 +456,7 @@ function reset(status: string): void {
 	snapshot = undefined;
 	pending.clear();
 	nextDialog();
-	tools.clear();
-	running.set("");
-	streaming.set("");
+	endStream();
 }
 
 async function resolveSocket(): Promise<string> {
@@ -474,46 +588,41 @@ function receive(frame: HostFrame): void {
 			snapshot = [];
 		} else {
 			if (!snapshot) return;
-			for (const entry of frame.entries) {
-				const block = entryBlock(entry);
-				if (block) snapshot.push(block);
-			}
+			for (const entry of frame.entries) snapshot.push(entry);
 		}
 		if (frame.t === "welcome" ? frame.entryCount === 0 : frame.final) {
 			clearTimeout(timer);
-			// Reuse settled nodes and local command results when replaying the same journal.
-			const previous = history();
-			let matched = 0;
-			let prefix = 0;
-			for (const block of previous) {
-				if (block.entryId !== undefined) {
-					if (block.entryId !== snapshot[matched]?.entryId) break;
-					matched++;
-				}
-				prefix++;
+			// A wake normally replays an exact prefix. Never duplicate scrollback or local command output.
+			if (!replayed.every((entryId, index) => entryId === snapshot?.[index]?.id)) {
+				tools.clear();
+				transcript.clear({ history: true });
+				replayed.length = 0;
+				usage.set(initial.usage);
 			}
-			if (!prefix) history.set(snapshot);
-			else if (prefix !== previous.length || matched !== snapshot.length) {
-				const updated = previous.slice(0, prefix);
-				for (; matched < snapshot.length; matched++) updated.push(snapshot[matched]!);
-				history.set(updated);
-			}
+			for (let index = replayed.length; index < snapshot.length; index++) present(snapshot[index]!);
+			if (!state()?.isStreaming) finishTools();
 			snapshot = undefined;
 			connection.set("");
+			void updateCheckout().catch(() => git.set(undefined));
+			const owner = room;
+			if (owner) void post<ControlReply>(owner.unix, "control", { op: "controls" }).then(reply => {
+				if (owner === room) completeCommands(reply.controls);
+			}, error => { if (owner === room) notice.set(clean(String(error))); });
 			if (room) joining?.resolve(room);
 			joining = undefined;
 		} else awaitSnapshot();
 	} else if (!connection()) {
 		switch (frame.t) {
 			case "state":
+				if (state()?.isStreaming && !frame.state.isStreaming) void updateCheckout().catch(() => git.set(undefined));
 				state.set(frame.state);
 				if (frame.state.paused !== undefined) paused.set(frame.state.paused);
 				break;
-			case "entry": {
-				const block = entryBlock(frame.entry);
-				if (block) history.update(items => [...items, block]);
+			case "entry": present(frame.entry); break;
+			case "unqueued":
+				if (frame.message) composer.insertText(frame.message.text);
+				else notice.set("Already delivered");
 				break;
-			}
 			case "event": eventReceived(frame.event); break;
 			case "ui-request": pending.set(frame.request.reqId, frame.request); nextDialog(); break;
 			case "ui-request-end": pending.delete(frame.reqId); nextDialog(); break;
@@ -523,6 +632,8 @@ function receive(frame: HostFrame): void {
 
 for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.once(sig, () => done.resolve());
 try {
+	await app.start({ clearHistory: true, resizeScrollback: cfgTuiResizeScrollback.get(settings) });
+	app.playWelcomeIntro();
 	void attach(initialSocket).catch(done.reject);
 	await done.promise;
 } finally {
@@ -531,6 +642,5 @@ try {
 	watcher?.close();
 	watcher = undefined;
 	disconnect();
-	await host.stop();
-	surface.dispose();
+	await shell.stop();
 }

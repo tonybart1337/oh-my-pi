@@ -9,6 +9,8 @@ import { livePythonKernelsOwnedBy } from "../eval/py/executor";
 import { heldShellProcesses } from "../exec/bash-executor";
 import { listLeftoverProcesses } from "../exec/session-processes";
 import type { AgentSession } from "../session/agent-session";
+import { AUTO_THINKING } from "../thinking/levels";
+import { writeFileAtomicallySync } from "../utils/atomic-file";
 import type { HostedSession as Room } from "./hosting";
 import { control } from "./controls";
 import { hostSession } from "./hosting";
@@ -199,16 +201,48 @@ function retained({ root, session }: Live): boolean {
 	return heldShellProcesses(id).length > 0 || listLeftoverProcesses(id, [], [], () => []).length > 0;
 }
 
+// Save the same bounded display facts the guest sees, never prompts or provider details.
+// The journal length lets a reader discard a stale snapshot after a later turn.
+function captureDisplay(session: AgentSession) {
+	const file = session.sessionFile;
+	if (!file) return;
+	const usage = session.getContextUsage();
+	const display = {
+		sessionId: session.sessionId,
+		model: session.model?.name || session.model?.id || null,
+		thinkingLevel: session.thinkingLevel ?? null,
+		thinkingAuto: session.configuredThinkingLevel() === AUTO_THINKING,
+		contextUsage: usage ? { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent } : null,
+	};
+	// Disposal can append a session_exit record. Stamp the final journal, not the live one.
+	return () => {
+		const stat = fs.statSync(file, { throwIfNoEntry: false });
+		if (stat) writeFileAtomicallySync(`${file}.display.json`, JSON.stringify({ ...display, journalSize: stat.size }));
+	};
+}
+
 async function close(id: string, live: Live, sleeping = false) {
 	const { root, session, room } = live;
 	if (root.closing || working(live)) throw new Error("Session busy");
 	fs.rmSync(marker(id), { force: true });
 	root.closing = true;
+	let saveDisplay: (() => void) | undefined;
+	try {
+		saveDisplay = captureDisplay(session);
+	} catch (error) {
+		console.warn("Cannot capture session display", error);
+	}
 	try {
 		try {
 			await room.close(sleeping ? "session sleeping" : "session closed");
 		} finally {
 			await session.dispose();
+		}
+		try {
+			saveDisplay?.();
+		} catch (error) {
+			// A cache write must never block release of the single-writer lease.
+			console.warn("Cannot save session display", error);
 		}
 	} finally {
 		sessions.delete(id);
