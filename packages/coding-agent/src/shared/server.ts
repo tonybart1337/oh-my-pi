@@ -9,6 +9,7 @@ import { livePythonKernelsOwnedBy } from "../eval/py/executor";
 import { heldShellProcesses } from "../exec/bash-executor";
 import { listLeftoverProcesses } from "../exec/session-processes";
 import type { AgentSession } from "../session/agent-session";
+import { USER_INTERRUPT_LABEL } from "../session/messages";
 import { AUTO_THINKING } from "../thinking/levels";
 import { writeFileAtomicallySync } from "../utils/atomic-file";
 import type { HostedSession as Room } from "./hosting";
@@ -221,8 +222,17 @@ function captureDisplay(session: AgentSession) {
 	};
 }
 
-async function close(id: string, live: Live, sleeping = false) {
+/** How long a forced close waits for an interrupted turn to unwind before giving up. */
+const STOP_WAIT_MS = 15_000;
+
+async function close(id: string, live: Live, sleeping = false, stop = false) {
 	const { root, session, room } = live;
+	// The user confirmed stopping the turn: interrupt it, then close once it has unwound.
+	if (stop && !root.closing && working(live)) {
+		await session.abort({ reason: USER_INTERRUPT_LABEL });
+		const until = Date.now() + STOP_WAIT_MS;
+		while (working(live) && Date.now() < until) await Bun.sleep(100);
+	}
 	if (root.closing || working(live)) throw new Error("Session busy");
 	fs.rmSync(marker(id), { force: true });
 	root.closing = true;
@@ -274,7 +284,7 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 	if (!live || live.root.closing) throw new Error("Session not available");
 	const { root, room, session } = live;
 	return root.run(async () => {
-		if (route === "/close") return close(id, live);
+		if (route === "/close") return close(id, live, false, data.stop === true);
 		root.clients++;
 		try {
 			if (route === "/attach") {
