@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { AgentPauseGate, runWithPauseGate } from "@oh-my-pi/pi-agent-core";
 import { isRecord, type SharedSessionScope, withSharedSession } from "@oh-my-pi/pi-utils";
@@ -23,10 +24,19 @@ const maxSessions = limit("OMP_SHARED_MAX_SESSIONS", 16);
 const maxBytes = limit("OMP_SHARED_MAX_MIB", 2048) * 1024 * 1024;
 const idleMs = limit("OMP_SHARED_IDLE_MS", 5 * 60_000);
 const release = process.env.AGENT_OMP_SHARED_HOST;
+const poolProfile = process.env.AGENT_OMP_POOL_PROFILE;
+const podGateway = process.env.AGENT_OMP_POOL_GATEWAY;
 
 // The launcher resolves a stable symlink to an immutable release before spawning Bun.
 // Never switch imports under a live agent or treat a missing release as an upgrade.
 function superseded(): boolean {
+	if (podGateway) {
+		try {
+			return fs.readFileSync(path.join(path.dirname(socket), "current"), "utf8") !== import.meta.path;
+		} catch {
+			return false;
+		}
+	}
 	if (!release) return false;
 	try {
 		return fs.realpathSync.native(release) !== import.meta.path;
@@ -51,7 +61,8 @@ function openSpec(data: Record<string, unknown>): OpenSpec {
 	const { profile, agentDir, cwd, resume, relay, gateway, tenants } = data;
 	if (
 		typeof profile !== "string" ||
-		!/^[\w-]+$/.test(profile) ||
+		!/^[\w.-]{1,128}$/.test(profile) || profile === "." || profile === ".." ||
+		(poolProfile === undefined ? profile !== "personal" && profile !== "work" : profile !== poolProfile) ||
 		typeof agentDir !== "string" ||
 		!path.isAbsolute(agentDir) ||
 		typeof cwd !== "string" ||
@@ -60,11 +71,11 @@ function openSpec(data: Record<string, unknown>): OpenSpec {
 		!localUrl(gateway, "http:") ||
 		!Array.isArray(tenants) ||
 		!tenants.length ||
-		!tenants.every(t => typeof t === "string" && t.split(":")[0] === profile && /^[\w-]+(:[\w-]+)?$/.test(t))
+		!tenants.every(t => typeof t === "string" && t.split(":")[0] === profile && /^[\w.-]+(:[\w.-]+)?$/.test(t))
 	) {
 		throw new Error("Invalid launch profile");
 	}
-	const spec: OpenSpec = { profile, agentDir, cwd, gateway, relay, tenants };
+	const spec: OpenSpec = { profile, agentDir, cwd, gateway: podGateway ?? gateway, relay, tenants };
 	if (resume != null) {
 		if (typeof resume !== "string" || !path.isAbsolute(resume) || !resume.endsWith(".jsonl"))
 			throw new Error("Invalid journal");
@@ -212,6 +223,7 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 			pid: process.pid,
 			accepting: accepting(),
 			sessions: Array.from(sessions, ([id, { root, room }]) => ({
+				...(podGateway && !root.closing ? root.run(() => room.publication()) : undefined),
 				id,
 				closing: root.closing,
 				profile: root.spec.profile,
@@ -274,6 +286,23 @@ if (!socket || !path.isAbsolute(socket)) throw new Error("Expected an absolute U
 const dir = fs.lstatSync(path.dirname(socket));
 if (!dir.isDirectory() || dir.uid !== process.getuid?.() || dir.mode & 0o077 || fs.existsSync(socket))
 	throw new Error("Unsafe shared runtime socket");
+if (podGateway) {
+	if (!poolProfile || !process.env.AGENTGW_CATALOG) throw new Error("Missing isolated profile catalog");
+	// The host-side terminal uses this same loopback URL in its own network namespace.
+	const port = limit("AGENT_OMP_POOL_RELAY_PORT", 8792);
+	const proxy = net.createServer(client => {
+		const upstream = net.createConnection(path.join(path.dirname(socket), "relay"));
+		client.on("error", () => upstream.destroy());
+		upstream.on("error", () => client.destroy());
+		client.on("close", () => upstream.destroy());
+		upstream.on("close", () => client.destroy());
+		client.pipe(upstream).pipe(client);
+	});
+	const listening = Promise.withResolvers<void>();
+	proxy.once("error", listening.reject);
+	proxy.listen(port, "127.0.0.1", listening.resolve);
+	await listening.promise;
+}
 const server = Bun.serve({
 	unix: socket,
 	maxRequestBodySize: 24 * 1024 * 1024,

@@ -32,11 +32,18 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 	const [profile, credential] = tenant.split(":");
 	const url = new URL(`/t/${tenant}/agent/models`, origin);
 	if (!credential) url.searchParams.set("harness", "omp");
-	const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(35_000) });
-	const catalog = (await response.json()) as GatewayCatalog;
+	const snapshot = process.env.AGENT_OMP_POOL_GATEWAY ? process.env.AGENTGW_CATALOG : undefined;
+	let catalog: GatewayCatalog;
+	if (snapshot) {
+		catalog = JSON.parse(snapshot);
+	} else {
+		const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(35_000) });
+		if (!response.ok) throw new Error(`${tenant}: gateway returned HTTP ${response.status}`);
+		catalog = (await response.json()) as GatewayCatalog;
+	}
 	const details = catalog.errors?.map(error => `${error.credential}: ${error.message}`).join("; ");
-	if (!response.ok || catalog.version !== 1 || !catalog.providers?.length) {
-		throw new Error(`${tenant}: ${details || `no supported OMP providers (HTTP ${response.status})`}`);
+	if (catalog.version !== 1 || !catalog.providers?.length) {
+		throw new Error(`${tenant}: ${details || "no supported OMP providers"}`);
 	}
 	for (const provider of catalog.providers) {
 		const route = new URL(provider.basePath, origin);
@@ -46,7 +53,7 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 			(credential && provider.credential !== credential) ||
 			route.origin !== origin ||
 			!provider.basePath.startsWith("/t/") ||
-			decodeURIComponent(route.pathname.split("/")[2]) !== `${profile}:${provider.credential}` ||
+			decodeURIComponent(route.pathname.split("/")[2]) !== (snapshot ? profile : `${profile}:${provider.credential}`) ||
 			!["anthropic-messages", "openai-responses", "openai-completions"].includes(provider.api) ||
 			!provider.models.length ||
 			provider.models.some(model => !model.id)
@@ -60,7 +67,8 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 
 async function discoverProviders(spec: OpenSpec): Promise<Map<string, GatewayProvider>> {
 	const origin = new URL(spec.gateway).origin;
-	const results = await Promise.allSettled(spec.tenants.map(tenant => discover(origin, tenant)));
+	const tenants = process.env.AGENT_OMP_POOL_GATEWAY ? [spec.profile] : spec.tenants;
+	const results = await Promise.allSettled(tenants.map(tenant => discover(origin, tenant)));
 	const providers = new Map<string, GatewayProvider>();
 	const errors: string[] = [];
 	for (const result of results) {
