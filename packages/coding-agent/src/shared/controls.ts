@@ -86,9 +86,7 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		prompt: true,
 		paused,
 		...(paused ? { pausedAt: gate.pausedAt } : {}),
-		models: session.modelRegistry
-			.getAvailable()
-			.map(({ provider, id, name, contextWindow }) => ({ provider, id, name, contextWindow })),
+		models: session.modelRegistry.getAvailable().map(({ provider, id, name }) => ({ provider, id, name })),
 		commands,
 		...(model ? { model: { provider: model.provider, id: model.id } } : {}),
 		thinking: thinking(session),
