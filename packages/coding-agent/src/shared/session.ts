@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { claudeUsageProvider, openaiCodexUsageProvider, type UsageProvider } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
@@ -80,6 +81,59 @@ async function discoverProviders(spec: OpenSpec): Promise<Map<string, GatewayPro
 	return providers;
 }
 
+/**
+ * Subscription quotas for one gateway credential: OMP's own Claude and Codex parsers, sent only
+ * placeholder auth to the credential-scoped gateway, which injects the real bearer. Codex's
+ * fetcher ignores custom base URLs, so its account requests are constrained and rewritten here.
+ */
+function gatewayUsage(origin: string, provider: GatewayProvider): UsageProvider | undefined {
+	const native =
+		provider.catalog === "anthropic"
+			? claudeUsageProvider
+			: provider.catalog === "openai-codex"
+				? openaiCodexUsageProvider
+				: undefined;
+	if (!native) return undefined;
+	const tenantPath = provider.basePath.replace(/\/backend-api\/codex\/?$/, "");
+	return {
+		id: provider.id,
+		supports: () => true,
+		async fetchUsage(params, ctx) {
+			const report = await native.fetchUsage(
+				{
+					...params,
+					provider: native.id,
+					baseUrl: undefined,
+					credential: { type: "oauth", accessToken: "stub-gateway-injects-the-real-bearer" },
+				},
+				{
+					...ctx,
+					fetch: (input, init) => {
+						const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+						const allowed =
+							provider.catalog === "anthropic"
+								? url.origin === "https://api.anthropic.com" && url.pathname === "/api/oauth/usage"
+								: url.origin === "https://chatgpt.com" && url.pathname.startsWith("/backend-api/wham/");
+						if (!allowed) throw new Error("Unexpected OMP usage endpoint");
+						return ctx.fetch(new URL(tenantPath + url.pathname + url.search, origin), init);
+					},
+				},
+			);
+			return report
+				? {
+						...report,
+						provider: provider.id,
+						limits: report.limits.map(limit => ({
+							...limit,
+							id: `${provider.id}:${limit.id}`,
+							scope: { ...limit.scope, provider: provider.id },
+						})),
+					}
+				: null;
+		},
+	};
+}
+
 function gatewayExtension(origin: string, providers: ReadonlyMap<string, GatewayProvider>): ExtensionFactory {
 
 	// A factory, not bound instances: SDK children rebind it to their own API.
@@ -96,6 +150,7 @@ function gatewayExtension(origin: string, providers: ReadonlyMap<string, Gateway
 						: "stub-gateway-injects-the-real-bearer",
 				authHeader: true,
 				nativeAuthApis: [api],
+				usage: gatewayUsage(origin, provider),
 				headers: { "x-harness": "omp" },
 				models: provider.models.map((model): ProviderModelConfig => {
 					const known = getBundledModel(provider.catalog, model.id);
