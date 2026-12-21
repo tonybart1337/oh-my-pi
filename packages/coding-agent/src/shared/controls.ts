@@ -3,6 +3,9 @@ import { type ImageContent, resolveUsedFraction, type UsageReport } from "@oh-my
 import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
 import type { AgentSession } from "../session/agent-session";
 import { parseCompactArgs } from "../session/compaction/registry";
+import { computeSessionContextBreakdown } from "../session/context-usage-runtime";
+import { buildSessionContextView } from "../session/context-view";
+import type { ContextViewCategory } from "../session/context-view-model";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "../session/usage-display";
 import {
 	formatActiveAccountLabel,
@@ -90,6 +93,79 @@ function accountLabel(report: UsageReport, peers: UsageReport[]) {
 	return report.provider === "openai-codex" && base
 		? formatCodexUsageReportLabel(report, peers, base)
 		: (formatActiveAccountLabel(identity) ?? null);
+}
+
+const CONTEXT_ENTRIES = 1000;
+const CONTEXT_TEXT = 64 * 1024;
+
+/**
+ * `/context` for clients, one level per request so a transcript never crosses the wire whole:
+ * the overview (window and category weights), one category's entries, or one entry's text.
+ * Category weights are attribution, not usage; clients split `used` by them as the TUI does.
+ */
+function contextView(session: AgentSession, request: Record<string, unknown>) {
+	const { category, entry } = request;
+	if ((category !== undefined && typeof category !== "string") || (entry !== undefined && typeof entry !== "string")) {
+		fail("invalid_context_request");
+	}
+	const view = buildSessionContextView(session, computeSessionContextBreakdown(session));
+	const groups: { key: string; group: ContextViewCategory; parent?: string }[] = [];
+	for (const group of view.categories) {
+		groups.push({ key: group.id, group });
+		for (const child of group.children ?? [])
+			groups.push({ key: child.key ?? `${group.id}/${child.label}`, group: child, parent: group.id });
+	}
+	const summary = ({ id, label, tokens, info, path, timestamp }: ContextViewCategory["entries"][number]) => ({
+		id,
+		label,
+		tokens,
+		info,
+		path,
+		timestamp,
+	});
+	if (entry !== undefined) {
+		for (const { group } of groups) {
+			const found = group.entries.find(item => item.id === entry);
+			if (!found) continue;
+			return {
+				...summary(found),
+				category: group.id,
+				text: found.text.slice(0, CONTEXT_TEXT),
+				truncated: found.text.length > CONTEXT_TEXT,
+			};
+		}
+		fail("context_entry_gone");
+	}
+	if (category !== undefined) {
+		const found = groups.find(item => item.key === category);
+		if (!found) fail("context_category_gone");
+		const entries = found.group.entries.toSorted((a, b) => b.tokens - a.tokens);
+		return {
+			key: found.key,
+			id: found.group.id,
+			label: found.group.label,
+			total: entries.length,
+			entries: entries.slice(0, CONTEXT_ENTRIES).map(summary),
+		};
+	}
+	const { breakdown } = view;
+	return {
+		model: breakdown.model?.name,
+		window: breakdown.contextWindow,
+		used: breakdown.usedTokens,
+		buffer: breakdown.autoCompactBufferTokens,
+		free: breakdown.freeTokens,
+		threshold: breakdown.thresholdTokens,
+		rows: groups.map(({ key, group, parent }) => ({
+			key,
+			id: group.id,
+			label: group.label,
+			weight: group.tokens,
+			entries: group.entries.length,
+			parent,
+		})),
+		notices: view.notices ?? [],
+	};
 }
 
 async function usage({ modelRegistry }: AgentSession) {
@@ -291,6 +367,7 @@ export async function control(
 		}
 		if (request.generation !== GENERATION) fail("stale_session");
 		if (request.op === "usage") return { v: 1, ok: true, usage: await usage(session) };
+		if (request.op === "context") return { v: 1, ok: true, context: contextView(session, request) };
 		if (request.op === "prompt") return { v: 1, ok: true, message: await prompt(session, request) };
 		const message = await mutate(session, gate, request);
 		return { v: 1, ok: true, message, controls: controls(session, gate) };
