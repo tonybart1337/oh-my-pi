@@ -869,7 +869,7 @@ export class CollabHost {
 	/** Live metadata and capability lookups served over the registry IPC. */
 	#registrySource(): CollabHostRegistrySource {
 		return {
-			snapshot: AsyncLocalStorage.bind(() => this.#registrySnapshot()),
+			snapshot: AsyncLocalStorage.bind(() => this.registrySnapshot()),
 			link: access => (access === "view" ? this.#webViewLink : this.#webLink),
 		};
 	}
@@ -881,7 +881,7 @@ export class CollabHost {
 	 * snapshot first), so a listing omits it — without pruning — and no link
 	 * is handed out for a room that already refuses joins.
 	 */
-	#registrySnapshot(): CollabHostSnapshot {
+	registrySnapshot(): CollabHostSnapshot {
 		if (!this.#guestTrafficAllowed()) throw new Error("collab room unavailable");
 		if (this.#ctx.session.isSessionTransitioning) throw new Error("session transition in progress");
 		const model = this.#ctx.session.model;

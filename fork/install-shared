@@ -38,4 +38,13 @@ wait "$pid"
 pid=
 ln -s "$release" "$root/.current.$$"
 mv -Tf "$root/.current.$$" "$root/current"
+# Isolated hosts see only their own immutable release and profile socket directory.
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+	for dir in "$XDG_RUNTIME_DIR"/omp-shared/p-*; do
+		[[ -d $dir && ! -L $dir ]] || continue
+		marker=$(mktemp "$XDG_RUNTIME_DIR/omp-shared/.release-XXXXXX")
+		printf '%s' "$entry" > "$marker"
+		mv -Tf "$marker" "$dir/current"
+	done
+fi
 printf 'Shared OMP: %s\n' "$release"

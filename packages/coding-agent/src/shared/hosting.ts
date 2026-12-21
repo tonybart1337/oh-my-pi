@@ -1,6 +1,7 @@
 import { currentPauseGate } from "@oh-my-pi/pi-agent-core";
 import type { CollabUiRequestDraft } from "@oh-my-pi/pi-wire";
 import { CollabController } from "../collab/controller";
+import type { CollabHostSnapshot } from "../collab/registry";
 import { createNoOpUIContext } from "../extensibility/extensions/noop-ui-context";
 import type { ExtensionUIContext, ExtensionUIDialogOptions } from "../extensibility/extensions/types";
 import { initializeExtensions } from "../modes/runtime-init";
@@ -11,6 +12,7 @@ import type { OpenSpec } from "./types";
 
 export interface HostedSession {
 	instanceId: string;
+	publication(): { snapshot: CollabHostSnapshot; url: string } | undefined;
 	url(): Promise<string>;
 	connected(): boolean;
 	working(): boolean;
@@ -124,6 +126,11 @@ export async function hostSession(
 	};
 	return {
 		instanceId: controller.instanceId,
+		publication: () => {
+			const host = controller.host;
+			if (!host || session.isSessionTransitioning) return undefined;
+			return { snapshot: host.registrySnapshot(), url: host.link };
+		},
 		url: async () => {
 			const host = await controller.start(policy);
 			if (!host.relayConnected) throw new Error("Collab relay disconnected");

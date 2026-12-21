@@ -380,7 +380,7 @@ function sleep(byRequest: boolean): void {
 			if (!isEnoent(error)) notice.set(clean(String(error)));
 			return;
 		}
-		if (watcher === watch && path.isAbsolute(unix)) void attach(unix).catch(showError);
+		if (watcher === watch && path.dirname(unix) === directory && unix.endsWith(".sock")) void attach(unix).catch(showError);
 	};
 	const showError = (error: unknown) => notice.set(clean(String(error)));
 	let watch: fs.FSWatcher;
@@ -415,8 +415,13 @@ function attach(unix?: string): Promise<Room> {
 
 async function connect(unix?: string): Promise<void> {
 	unix ??= await resolveSocket();
+	if (path.dirname(unix) !== directory || !fs.lstatSync(unix).isSocket()) throw new Error("Invalid runtime socket");
 	const link = parseCollabLink((await post<{ url: string }>(unix, "attach")).url);
 	if ("error" in link || !link.writeToken) throw new Error("Expected a writable local session link");
+	const target = new URL(link.wsUrl);
+	if (target.origin !== `ws://127.0.0.1:${process.env.AGENT_OMP_SHARED_RELAY_PORT}` || target.username || target.password) {
+		throw new Error("Session link is not on the private relay");
+	}
 	const key = await importRoomKey(link.key);
 	if (lifetime.signal.aborted) return;
 	const socket = new CollabSocket({ wsUrl: link.wsUrl, role: "guest", key, loopbackGuestToken: token });
