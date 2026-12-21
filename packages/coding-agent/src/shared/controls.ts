@@ -3,6 +3,7 @@ import { type ImageContent, resolveUsedFraction, type UsageReport } from "@oh-my
 import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
 import type { AgentSession } from "../session/agent-session";
 import { parseCompactArgs } from "../session/compaction/registry";
+import { formatShakeSummary } from "../session/compaction/types";
 import { computeSessionContextBreakdown } from "../session/context-usage-runtime";
 import { buildSessionContextView } from "../session/context-view";
 import type { ContextViewCategory } from "../session/context-view-model";
@@ -25,6 +26,11 @@ const COMMANDS: Record<string, { usage: string; description: string; whileBusy: 
 	compact: {
 		usage: "[soft|remote|snapcompact] or [focus instructions]",
 		description: "Manually compact the session context",
+		whileBusy: false,
+	},
+	shake: {
+		usage: "[elide|images|thinking]",
+		description: "Drop heavy content from context (tool results, large blocks)",
 		whileBusy: false,
 	},
 	queue: { usage: "<message>", description: "Send a message after the agent finishes its current work", whileBusy: true },
@@ -80,7 +86,9 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		prompt: true,
 		paused,
 		...(paused ? { pausedAt: gate.pausedAt } : {}),
-		models: session.modelRegistry.getAvailable().map(({ provider, id, name }) => ({ provider, id, name })),
+		models: session.modelRegistry
+			.getAvailable()
+			.map(({ provider, id, name, contextWindow }) => ({ provider, id, name, contextWindow })),
 		commands,
 		...(model ? { model: { provider: model.provider, id: model.id } } : {}),
 		thinking: thinking(session),
@@ -302,6 +310,15 @@ async function command(session: AgentSession, name: string, args: string) {
 				fail("compact_not_completed");
 			}
 			return "Session context compacted.";
+		}
+		case "shake": {
+			const mode = args || "elide";
+			if (mode !== "elide" && mode !== "images" && mode !== "thinking") fail("shake_usage");
+			try {
+				return formatShakeSummary(await session.shake(mode));
+			} catch {
+				fail("shake_not_completed");
+			}
 		}
 		case "queue":
 			if (!args) fail("queue_usage");
