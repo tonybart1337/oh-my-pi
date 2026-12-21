@@ -1,6 +1,7 @@
 import type { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
 import { type ImageContent, resolveUsedFraction, type UsageReport } from "@oh-my-pi/pi-ai";
 import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
+import { lookup } from "../config/registry";
 import type { AgentSession } from "../session/agent-session";
 import { parseCompactArgs } from "../session/compaction/registry";
 import { formatShakeSummary } from "../session/compaction/types";
@@ -68,6 +69,32 @@ function thinking(session: AgentSession) {
 	};
 }
 
+/**
+ * Extensions a client can switch on and off: a command `name` registered by an extension
+ * together with a boolean setting `<name>.enabled` (agent-desktop's `/desktop` and
+ * `desktop.enabled`). Switching sets a session-only override, as `/<name> on|off` does.
+ */
+function toggles(session: AgentSession) {
+	const out: { name: string; description: string; enabled: boolean }[] = [];
+	for (const command of session.extensionRunner?.getRegisteredCommands() ?? []) {
+		const setting = lookup(`${command.name}.enabled`);
+		if (setting?.type !== "boolean") continue;
+		out.push({
+			name: command.name,
+			description: command.description ?? "",
+			enabled: setting.get(session.settings) === true,
+		});
+	}
+	return out;
+}
+
+function setToggle(session: AgentSession, name: unknown, enabled: unknown) {
+	if (typeof name !== "string" || typeof enabled !== "boolean") fail("extension_usage");
+	if (!toggles(session).some(toggle => toggle.name === name)) fail("extension_unavailable");
+	lookup(`${name}.enabled`)!.override(session.settings, enabled);
+	return `${name} ${enabled ? "on" : "off"} for this session.`;
+}
+
 function controls(session: AgentSession, gate: AgentPauseGate) {
 	const locked = mutating.has(session);
 	const working = locked || busy(session);
@@ -90,6 +117,7 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		commands,
 		...(model ? { model: { provider: model.provider, id: model.id } } : {}),
 		thinking: thinking(session),
+		extensions: toggles(session),
 	};
 }
 
@@ -384,6 +412,10 @@ export async function control(
 		if (request.op === "usage") return { v: 1, ok: true, usage: await usage(session) };
 		if (request.op === "context") return { v: 1, ok: true, context: contextView(session, request) };
 		if (request.op === "prompt") return { v: 1, ok: true, message: await prompt(session, request) };
+		if (request.op === "extension") {
+			const message = setToggle(session, request.name, request.enabled);
+			return { v: 1, ok: true, message, controls: controls(session, gate) };
+		}
 		const message = await mutate(session, gate, request);
 		return { v: 1, ok: true, message, controls: controls(session, gate) };
 	} catch (error) {
