@@ -18,7 +18,7 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import { type KeyId } from "../../config/keybindings/key-id";
 import { isRuleDirective } from "@oh-my-pi/pi-catalog/compat/axes";
-import { hasFsCode, isEacces, isEnoent, logger } from "@oh-my-pi/pi-utils";
+import { hasFsCode, isEacces, isEnoent, logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 import { type ExtensionModule, extensionModuleCapability } from "../../capability/extension-module";
 import { type Hook, hookCapability } from "../../capability/hook";
 import { isServiceTierFamily, isServiceTierForFamily } from "../../config/service-tier";
@@ -807,9 +807,15 @@ export async function discoverExtensionPaths(
 	// Key on the real file so a symlink and its target load once, e.g. an
 	// extensions/ symlink plus the same file passed with --extension. Missing
 	// paths keep their lexical key so the loader still reports them.
+	// Shared hosts supply their own control transport and credential-scoped gateway.
+	// Exclude the launcher's process-wide adapters on reload and in child sessions too.
+	const shared = sharedSessionState() !== undefined;
+	const launcherAdapter = (file: string): boolean =>
+		file.endsWith("/agent-omp-ui-controls.ts") || file.endsWith("/omp-agentgw-ext/index.ts");
 	const addPath = async (extPath: string): Promise<void> => {
 		const resolved = path.resolve(extPath);
 		const key = await fs.realpath(resolved).catch(() => resolved);
+		if (shared && (launcherAdapter(resolved) || launcherAdapter(key))) return;
 		if (!seen.has(key)) {
 			seen.add(key);
 			allPaths.push(extPath);

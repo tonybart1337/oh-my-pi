@@ -9,8 +9,10 @@
  * and incremental subagent-transcript reads.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs/promises";
+import type { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
 import { getRunningSubagentBadgeAgentIds } from "../modes/view-model/overlays/running-subagent-badge";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
@@ -239,6 +241,8 @@ interface PendingCollabUiRequest {
 	/** Peers that were handed this dialog and can still answer it. */
 	recipients: Set<number>;
 	retainOnReconnect?: boolean;
+	/** Start a headless dialog's timeout only once a writer can actually answer. */
+	onPresented?: () => void;
 	inputKind: CollabInputKind;
 }
 
@@ -292,8 +296,14 @@ export class CollabRelayUnavailableError extends Error {
 	}
 }
 
+/** Rendering hooks are absent when the session is hosted without a terminal. */
+export type CollabHostContext = Pick<
+	InteractiveModeContext,
+	"session" | "sessionManager" | "settings" | "eventBus" | "subagentEventBus" | "showStatus" | "collabHost" | "collabGuest"
+> & Partial<Pick<InteractiveModeContext, "statusLine" | "updatePendingMessagesDisplay">> & { pauseGate?: AgentPauseGate };
+
 export class CollabHost {
-	#ctx: InteractiveModeContext;
+	#ctx: CollabHostContext;
 	#socket: CollabSocket | null = null;
 	#link = "";
 	#webLink = "";
@@ -352,7 +362,7 @@ export class CollabHost {
 	/** Bumped on every `message_start`; keys a streaming message's superseding updates. */
 	#messageSeq = 0;
 
-	constructor(ctx: InteractiveModeContext, options: CollabHostOptions = {}) {
+	constructor(ctx: CollabHostContext, options: CollabHostOptions = {}) {
 		this.#ctx = ctx;
 		this.#instanceId = options.instanceId ?? randomBytes(8).toString("hex");
 		this.#generation = options.generation ?? 1;
@@ -403,6 +413,10 @@ export class CollabHost {
 	/** True while a host-side question is retained for (or shown to) a writable guest. */
 	get inputRequired(): boolean {
 		return this.#pendingUi.size > 0;
+	}
+
+	get peerCount(): number {
+		return this.#peers.size;
 	}
 
 	#inputKind(): CollabHostSnapshot["inputKind"] {
@@ -466,7 +480,7 @@ export class CollabHost {
 	requestGuestUi(
 		request: CollabUiRequestDraft,
 		signal?: AbortSignal,
-		options?: { retainOnReconnect?: boolean; ask?: boolean },
+		options?: { retainOnReconnect?: boolean; ask?: boolean; onPresented?: () => void },
 	): Promise<CollabGuestUiResult> | null {
 		if (!this.#guestTrafficAllowed() || signal?.aborted || this.#pendingUi.size >= MAX_PENDING_UI_REQUESTS)
 			return null;
@@ -507,9 +521,11 @@ export class CollabHost {
 			recipients,
 			settle,
 			retainOnReconnect: options?.retainOnReconnect,
+			onPresented: recipients.size ? undefined : options?.onPresented,
 			inputKind: request.kind === "select" && request.approval ? "approval" : options?.ask ? "ask" : "dialog",
 		});
 		if (hadWritable && recipients.size === 0) settle({ kind: "unavailable" });
+		if (recipients.size) options?.onPresented?.();
 		return promise;
 	}
 
@@ -597,7 +613,8 @@ export class CollabHost {
 
 		const relayStatus = { key: "collab-relay" };
 		let opened = false;
-		socket.onOpen = () => {
+		// Native socket and registry callbacks can arrive outside the embedding session's async scope.
+		socket.onOpen = AsyncLocalStorage.bind(() => {
 			this.#relayConnected = true;
 			if (opened) {
 				if (!this.ending) this.#ctx.showStatus("Collab relay reconnected", relayStatus);
@@ -605,15 +622,15 @@ export class CollabHost {
 				opened = true;
 				firstOpen.resolve();
 			}
-		};
-		socket.onRoomRecreated = () => this.#handleRoomRecreated();
-		socket.onPeerOverload = peer => this.#handlePeerOverload(peer);
-		socket.onResync = discardedPeers => void this.#resyncPeers(discardedPeers);
-		socket.onFrame = (frame, fromPeer) => this.#handleFrame(frame, fromPeer);
-		socket.onControl = msg => {
+		});
+		socket.onRoomRecreated = AsyncLocalStorage.bind(() => this.#handleRoomRecreated());
+		socket.onPeerOverload = AsyncLocalStorage.bind(peer => this.#handlePeerOverload(peer));
+		socket.onResync = AsyncLocalStorage.bind(discardedPeers => void this.#resyncPeers(discardedPeers));
+		socket.onFrame = AsyncLocalStorage.bind((frame, fromPeer) => this.#handleFrame(frame, fromPeer));
+		socket.onControl = AsyncLocalStorage.bind(msg => {
 			if (msg.t === "peer-left") this.#handlePeerLeft(msg.peer);
-		};
-		socket.onClose = (reason, willReconnect) => {
+		});
+		socket.onClose = AsyncLocalStorage.bind((reason, willReconnect) => {
 			this.#relayConnected = false;
 			if (this.#stopping || this.#stopped) return;
 			if (!opened) {
@@ -629,7 +646,7 @@ export class CollabHost {
 				this.#ctx.session.emitNotice("warning", `Collab ended: ${reason}`, "collab");
 				this.#onEnded?.();
 			}
-		};
+		});
 		socket.connect();
 
 		const timeout = setTimeout(
@@ -669,6 +686,9 @@ export class CollabHost {
 				this.#broadcastEvent({ type: "notice", level: "warning", message: describeFallbackApplied(event) });
 			}
 		});
+		if (this.#ctx.pauseGate) {
+			this.#busUnsubscribers.push(this.#ctx.pauseGate.onChange(() => this.#scheduleStateBroadcast()));
+		}
 		// Subagent frames publish on the session tree's observability bus at
 		// any spawn depth; mirroring from it is what lets nested agents reach
 		// guests at all. Embedders on the previous constructor signature only
@@ -818,7 +838,7 @@ export class CollabHost {
 		this.#peers.clear();
 		this.#socket?.close();
 		this.#socket = null;
-		this.#ctx.statusLine.setCollabStatus(null);
+		this.#ctx.statusLine?.setCollabStatus(null);
 		// A publication still being created when the room ended is withdrawn
 		// before stop() resolves: a successor room reuses this instance
 		// endpoint, and this room's late cleanup must never unlink the winner.
@@ -849,7 +869,7 @@ export class CollabHost {
 	/** Live metadata and capability lookups served over the registry IPC. */
 	#registrySource(): CollabHostRegistrySource {
 		return {
-			snapshot: () => this.#registrySnapshot(),
+			snapshot: AsyncLocalStorage.bind(() => this.#registrySnapshot()),
 			link: access => (access === "view" ? this.#webViewLink : this.#webLink),
 		};
 	}
@@ -1147,7 +1167,11 @@ export class CollabHost {
 		if (this.#peers.size === 1) this.#lastStateJson = JSON.stringify(state);
 
 		if (canWrite) {
-			for (const pending of replayed) pending.recipients.add(peerId);
+			for (const pending of replayed) {
+				pending.recipients.add(peerId);
+				pending.onPresented?.();
+				pending.onPresented = undefined;
+			}
 		} else {
 			// A hello without the write token demotes the peer; it can no longer answer.
 			this.#dropAskRecipient(peerId);
@@ -1369,7 +1393,7 @@ export class CollabHost {
 			images && images.length > 0 ? [{ type: "text", text }, ...images] : text;
 		const details: CollabPromptDetails = { from: name };
 		if (this.#ctx.session.isStreaming) {
-			this.#ctx.updatePendingMessagesDisplay();
+			this.#ctx.updatePendingMessagesDisplay?.();
 			this.#scheduleStateBroadcast();
 		}
 		this.#ctx.session
@@ -1419,7 +1443,7 @@ export class CollabHost {
 			queue === "steering" || queue === "followUp" ? this.#ctx.session.takeQueuedMessage(text, queue) : undefined;
 		this.#send({ t: "unqueued", reqId, message: taken ?? null }, fromPeer);
 		if (taken) {
-			this.#ctx.updatePendingMessagesDisplay();
+			this.#ctx.updatePendingMessagesDisplay?.();
 			this.#scheduleStateBroadcast();
 		}
 	}
@@ -1488,7 +1512,7 @@ export class CollabHost {
 			.abort({ reason: USER_INTERRUPT_LABEL, deliverQueuedMessages: true, detachTools: true })
 			.then(() => {
 				if (!this.#guestTrafficAllowed()) return;
-				this.#ctx.updatePendingMessagesDisplay();
+				this.#ctx.updatePendingMessagesDisplay?.();
 				session.emitNotice("info", `${name} interrupted`, "collab");
 			})
 			.catch(err => logger.warn("collab guest interrupt failed", { error: String(err) }));
@@ -1587,9 +1611,10 @@ export class CollabHost {
 		const session = this.#ctx.session;
 		// Context numbers come from the status line's facts so guests render exactly
 		// the same anchored, provider-real count the host's own status line shows.
-		const context = this.#ctx.statusLine.facts().context;
+		const context = this.#ctx.statusLine?.facts().context;
 		return {
 			isStreaming: session.isStreaming,
+			paused: this.#ctx.pauseGate?.paused,
 			isAborting: session.isAborting,
 			isCompacting: session.isCompacting,
 			isRetrying: session.isRetrying,
@@ -1598,11 +1623,13 @@ export class CollabHost {
 			cwd: this.#ctx.sessionManager.getCwd(),
 			model: session.model,
 			thinkingLevel: session.thinkingLevel,
-			contextUsage: {
-				tokens: context.tokens,
-				contextWindow: context.window,
-				percent: context.window > 0 ? (context.tokens / context.window) * 100 : 0,
-			},
+			contextUsage: context
+				? {
+						tokens: context.tokens,
+						contextWindow: context.window,
+						percent: context.window > 0 ? (context.tokens / context.window) * 100 : 0,
+					}
+				: session.getContextUsage(),
 			participants: this.participants,
 			continueShortcuts: [...cfgContinueShortcuts.get(this.#ctx.settings)],
 			guestRetry: true,
@@ -1827,6 +1854,6 @@ export class CollabHost {
 	}
 
 	#updateStatusSegment(): void {
-		this.#ctx.statusLine.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
+		this.#ctx.statusLine?.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
 	}
 }

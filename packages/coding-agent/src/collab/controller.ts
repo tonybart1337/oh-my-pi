@@ -13,10 +13,9 @@
 import { randomBytes } from "node:crypto";
 import { logger } from "@oh-my-pi/pi-utils";
 import { sanitizeDisplayLine } from "../extensibility/inventory/display-text";
-import type { InteractiveModeContext } from "../modes/types";
 import { TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { truncateToWidth } from "../utils/text-width";
-import { CollabHost, CollabHostStoppedError, CollabRelayUnavailableError } from "./host";
+import { CollabHost, type CollabHostContext, CollabHostStoppedError, CollabRelayUnavailableError } from "./host";
 import type { CollabAccess } from "./registry";
 
 import { cfgCollabAutoStart, cfgCollabRelayUrl, cfgCollabWebUrl } from "./settings";
@@ -43,7 +42,8 @@ export interface CollabStartOptions {
 
 export class CollabController {
 	readonly instanceId: string;
-	#ctx: InteractiveModeContext;
+	#ctx: CollabHostContext;
+	readonly #policy?: CollabStartOptions;
 	#generation = 0;
 	#host: CollabHost | undefined;
 	/** Serializes stop/start sequences so a rotation never interleaves with another. */
@@ -65,7 +65,8 @@ export class CollabController {
 	#lastRelaunchCauseAt: number | undefined;
 	#relaunchTimer: Timer | undefined;
 
-	constructor(ctx: InteractiveModeContext) {
+	constructor(ctx: CollabHostContext, policy?: CollabStartOptions) {
+		this.#policy = policy;
 		this.#ctx = ctx;
 		// 64 random bits: unique per process on one machine, short enough for `omp collab link <id>` and socket paths.
 		this.instanceId = randomBytes(8).toString("hex");
@@ -83,7 +84,7 @@ export class CollabController {
 	}
 
 	get autoStartMode(): CollabAutoStart {
-		return cfgCollabAutoStart.get(this.#ctx.settings);
+		return this.#policy?.access ?? cfgCollabAutoStart.get(this.#ctx.settings);
 	}
 
 	/**
@@ -219,7 +220,7 @@ export class CollabController {
 	}
 
 	#resolveRelayUrl(relay?: string): string {
-		const input = relay?.trim() || cfgCollabRelayUrl.get(this.#ctx.settings) || "";
+		const input = relay?.trim() || this.#policy?.relay || cfgCollabRelayUrl.get(this.#ctx.settings) || "";
 		if (!input) {
 			throw new Error(
 				"No relay configured. Set collab.relayUrl in /settings or pass one: /collab relay.example.com",

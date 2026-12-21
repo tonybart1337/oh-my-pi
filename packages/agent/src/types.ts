@@ -290,7 +290,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	loadCursorExecHandlers?: () => Promise<CursorExecHandlers>;
 	model: Model;
 
-	/** Reports whether this loop has reached a safe process-pause boundary. */
+	/** Reports whether this loop has reached a safe pause boundary. */
 	onPauseChange?: (paused: boolean) => void;
 
 	/**

@@ -45,7 +45,7 @@ import {
 	steeringQueueState,
 	unpairedToolCallTail,
 } from "./agent-loop";
-import { agentPauseGate } from "./pause";
+import { currentPauseGate, runWithPauseGate } from "./pause";
 import lateToolResultPrompt from "./prompts/late-tool-result.md" with { type: "text" };
 import { filterProviderReplayMessages } from "./replay-policy";
 import { SentToolDefinitions } from "./sent-tool-definitions";
@@ -428,6 +428,7 @@ export class Agent {
 	#tokenizer = new Tokenizer(this.#state.model);
 	#listeners = new Set<(e: AgentEvent) => void>();
 	#queueListeners = new Set<() => void>();
+	readonly #pauseGate = currentPauseGate();
 	#pauseListeners = new Set<(paused: boolean) => void>();
 	#abortController?: AbortController;
 	/** The running loop's `detachSignal` source; see {@link Agent.abort}. */
@@ -495,9 +496,9 @@ export class Agent {
 	#runningPrompt?: Promise<void>;
 	#isPaused = false;
 
-	/** True while this unfinished turn is safely parked by the process pause gate. */
+	/** True while this unfinished turn is safely parked by its pause gate. */
 	get isPaused(): boolean {
-		return this.#isPaused && agentPauseGate.paused && !this.#abortController?.signal.aborted;
+		return this.#isPaused && this.#pauseGate.paused && !this.#abortController?.signal.aborted;
 	}
 	#resolveRunningPrompt?: () => void;
 	#kimiApiFormat?: "openai" | "anthropic";
@@ -1262,7 +1263,7 @@ export class Agent {
 		return () => this.#queueListeners.delete(listener);
 	}
 
-	/** Notify a session when this agent parks or resumes at a safe process-pause boundary. */
+	/** Notify a session when this agent parks or resumes at a safe pause boundary. */
 	onPauseChange(listener: (paused: boolean) => void): () => void {
 		this.#pauseListeners.add(listener);
 		return () => this.#pauseListeners.delete(listener);
@@ -2097,7 +2098,7 @@ export class Agent {
 			promptOptions = imagesOrOptions as AgentPromptOptions | undefined;
 		}
 
-		await this.#inLogContext(() => this.#runLoop(msgs, promptOptions));
+		await this.#inRunContext(() => this.#runLoop(msgs, promptOptions));
 	}
 
 	#continuationDequeueSignal(signal?: AbortSignal): AbortSignal | undefined {
@@ -2124,7 +2125,7 @@ export class Agent {
 	 */
 	continue(signal?: AbortSignal, options?: AgentContinueOptions): Promise<void> {
 		// Queued-message hooks run before the loop and are this agent's work too.
-		return this.#inLogContext(() => this.#continue(signal, options));
+		return this.#inRunContext(() => this.#continue(signal, options));
 	}
 
 	async #continue(signal?: AbortSignal, options?: AgentContinueOptions) {
@@ -2194,9 +2195,9 @@ export class Agent {
 		}
 	}
 
-	/** Run `fn` with {@link logContext} on every record it logs. */
-	#inLogContext<T>(fn: () => T): T {
-		return this.logContext ? logger.withContext(this.logContext, fn) : fn();
+	/** Restore the owning session for the entire turn, including tools that spawn agents. */
+	#inRunContext<T>(fn: () => T): T {
+		return runWithPauseGate(this.#pauseGate, () => (this.logContext ? logger.withContext(this.logContext, fn) : fn()));
 	}
 
 	/**

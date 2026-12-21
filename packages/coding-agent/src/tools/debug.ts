@@ -607,13 +607,14 @@ export class DebugTool implements AgentTool<typeof debugSchema, DebugExecutionDe
 		// Keep adapter config and transport off the startup graph while leaving
 		// the wrapper, schema, and approval available to the tool registry.
 		const {
-			dapSessionManager,
+			currentDapSessionManager,
 			getAdapterConfigs,
 			getAvailableAdapters,
 			resolveLaunchOverrides,
 			selectAttachAdapter,
 			selectLaunchAdapter,
 		} = await import("../dap");
+		const dapSessionManager = currentDapSessionManager();
 		const timeoutSec = clampTimeout("debug", params.timeout, cfgToolsMaxTimeout.get(this.session.settings));
 		const timeoutSignal = AbortSignal.timeout(timeoutSec * 1000);
 		const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;

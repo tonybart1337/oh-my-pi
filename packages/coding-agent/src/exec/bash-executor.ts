@@ -20,7 +20,7 @@ import {
 	type ShellSpeech,
 } from "@oh-my-pi/pi-natives";
 import { isShellTrace, type ShellTrace } from "@oh-my-pi/pi-wire";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { isRecord, logger, sharedSessionEnv } from "@oh-my-pi/pi-utils";
 import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
 import { $env } from "@oh-my-pi/pi-utils/env";
@@ -74,7 +74,7 @@ export function sessionShellEnv(session: { id?: string | null; file?: string | n
 	PI_SESSION_ID: string;
 	PI_SESSION_FILE: string;
 } {
-	return { PI_SESSION_ID: session.id ?? "", PI_SESSION_FILE: session.file ?? "" };
+	return { ...sharedSessionEnv(), PI_SESSION_ID: session.id ?? "", PI_SESSION_FILE: session.file ?? "" };
 }
 
 export interface BashExecutorOptions {

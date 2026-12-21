@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Publish the prepared workspace, never the moving checkout. Existing hosts and
+# terminal views may still need lazy imports from a previous release.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root="$HOME/.local/lib/omp-shared"
+install -d -m 700 "$root/releases"
+exec 8>"$root/install.lock"
+flock 8
+version=$(jq -r .version packages/coding-agent/package.json)
+sha=$(git rev-parse --short=10 HEAD)
+bun=$(mise which bun)
+release=$(mktemp -d "$root/releases/$version-$sha.XXXXXX")
+probe=$(mktemp -d)
+pid=
+cleanup() {
+	if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+	rm -rf "$probe"
+	if [[ $(readlink "$root/current" || true) != "$release" ]]; then rm -rf "$release"; fi
+}
+trap cleanup EXIT
+# Bun's workspace links are relative. Reflinks keep both the dependencies and
+# the native addon independent of installs and rebases in the build tree.
+cp -a --reflink=auto packages node_modules assets package.json bunfig.toml tsconfig{,.base}.json "$release/"
+entry="$release/packages/coding-agent/src/shared/server.ts"
+test -f "${entry%/*}/terminal.tsx"
+HOME="$probe" AGENT_OMP_SHARED_HOST="$entry" OMP_SHARED_IDLE_MS=200 "$bun" "$entry" "$probe/test.sock" &
+pid=$!
+for ((i = 0; i < 200; i++)); do
+	[[ ! -S "$probe/test.sock" ]] || break
+	kill -0 "$pid"
+	sleep 0.05
+done
+curl -fsS --unix-socket "$probe/test.sock" --max-time 5 -H 'Content-Type: application/json' -d '{}' http://localhost/list |
+	jq -e --argjson pid "$pid" '.pid == $pid and .accepting and .sessions == []' >/dev/null
+kill "$pid"
+wait "$pid"
+pid=
+ln -s "$release" "$root/.current.$$"
+mv -Tf "$root/.current.$$" "$root/current"
+printf 'Shared OMP: %s\n' "$release"

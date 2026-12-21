@@ -1,6 +1,6 @@
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type { PipeStreams } from "@oh-my-pi/pi-natives";
-import { isRecord, logger, truncate } from "@oh-my-pi/pi-utils";
+import { isRecord, logger, sharedSessionState, truncate } from "@oh-my-pi/pi-utils";
 import type { StructuredSubagentOutput } from "../task/task-details";
 import type { OutputMeta } from "../tools/output-meta-format";
 import type { ShellTrace } from "@oh-my-pi/pi-wire";
@@ -619,14 +619,22 @@ function formatJobHolders(jobs: Iterable<AsyncJob>): string {
 export class AsyncJobManager implements AsyncJobManagerApi {
 	readonly tailCursors = new TailCursorStore(this);
 	static #instance: AsyncJobManager | undefined;
+	static readonly #scopeKey = Symbol("async jobs");
 
 	/** Legacy pointer to the first live root; child routing uses the parent's scoped manager instead. */
 	static instance(): AsyncJobManager | undefined {
+		const state = sharedSessionState();
+		if (state) return state.get(AsyncJobManager.#scopeKey) as AsyncJobManager | undefined;
 		return AsyncJobManager.#instance;
 	}
 
 	/** Install or clear the process-global instance. */
 	static setInstance(value: AsyncJobManager | undefined): void {
+		const state = sharedSessionState();
+		if (state) {
+			state.set(AsyncJobManager.#scopeKey, value);
+			return;
+		}
 		AsyncJobManager.#instance = value;
 	}
 

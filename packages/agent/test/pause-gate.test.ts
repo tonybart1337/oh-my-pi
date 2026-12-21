@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { type } from "@oh-my-pi/omptype";
-import { Agent, agentLoop, agentPauseGate } from "@oh-my-pi/pi-agent-core";
+import { Agent, AgentPauseGate, agentLoop, agentPauseGate, runWithPauseGate } from "@oh-my-pi/pi-agent-core";
 import type { AgentLoopConfig, AgentMessage, AgentTool } from "@oh-my-pi/pi-agent-core/types";
 import type { Message } from "@oh-my-pi/pi-ai";
 import { createMockModel, type MockModel } from "@oh-my-pi/pi-ai/providers/mock";
@@ -59,6 +59,55 @@ function observeGateWait(): GateWait {
 		},
 	};
 }
+
+it("keeps a paused tool and its nested agent isolated from another session", async () => {
+	const gate = new AgentPauseGate();
+	const executed: string[] = [];
+	const parentMock = createMockModel({
+		responses: [
+			() => {
+				gate.pause();
+				return { content: [echoCall("parent")] };
+			},
+			{ content: ["done"] },
+		],
+	});
+	const childMock = createMockModel({ responses: [{ content: ["child"] }] });
+	const otherMock = createMockModel({ responses: [{ content: ["other"] }] });
+	const toolParked = Promise.withResolvers<void>();
+	const childParked = Promise.withResolvers<void>();
+	const tool = makeEchoTool(executed, async () => {
+		const child = new Agent({ initialState: { model: childMock.model }, streamFn: childMock.stream });
+		child.onPauseChange(paused => {
+			if (paused) childParked.resolve();
+		});
+		gate.pause();
+		await child.prompt("child");
+	});
+	const parent = runWithPauseGate(gate, () =>
+		new Agent({ initialState: { model: parentMock.model, tools: [tool] }, streamFn: parentMock.stream }),
+	);
+	parent.onPauseChange(paused => {
+		if (paused) toolParked.resolve();
+	});
+	const other = runWithPauseGate(new AgentPauseGate(), () =>
+		new Agent({ initialState: { model: otherMock.model }, streamFn: otherMock.stream }),
+	);
+	const result = parent.prompt("parent");
+	await toolParked.promise;
+	await runWithPauseGate(gate, () => other.prompt("other"));
+	expect(otherMock.calls).toHaveLength(1);
+	expect(parent.isPaused).toBe(true);
+	expect(executed).toEqual([]);
+	gate.resume();
+	await childParked.promise;
+	expect(childMock.calls).toHaveLength(0);
+	gate.resume();
+	await result;
+	expect(childMock.calls).toHaveLength(1);
+	expect(executed).toEqual(["parent"]);
+	expect(parentMock.calls).toHaveLength(2);
+});
 
 describe("agentPauseGate", () => {
 	afterEach(() => {

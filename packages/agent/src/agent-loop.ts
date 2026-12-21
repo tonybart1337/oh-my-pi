@@ -67,7 +67,7 @@ import { cloneJsonTree, Laps, logger, sanitizeText, structuredCloneJSON, toError
 import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
 import { isExcludedFromContext } from "./message-context";
 import { LiveSteeringChannel } from "./live-steering";
-import { agentPauseGate } from "./pause";
+import { currentPauseGate } from "./pause";
 import { type AgentRunCoverage, type AgentRunSummary, ToolCallBlockedError } from "./run-collector";
 import { SpeculativeOperationCoordinator } from "./speculative-execution";
 import {
@@ -140,11 +140,12 @@ export function resolveToolEffect(
 	return typeof decision === "string" ? decision : (decision?.tier ?? "exec");
 }
 
-async function waitForProcessPause(config: AgentLoopConfig, signal?: AbortSignal): Promise<void> {
+async function waitForPause(config: AgentLoopConfig, signal?: AbortSignal): Promise<void> {
+	const gate = currentPauseGate();
 	try {
-		while (agentPauseGate.paused && !signal?.aborted) {
+		while (gate.paused && !signal?.aborted) {
 			config.onPauseChange?.(true);
-			await agentPauseGate.waitUntilResumed(signal);
+			await gate.waitUntilResumed(signal);
 		}
 	} finally {
 		config.onPauseChange?.(false);
@@ -1582,11 +1583,9 @@ async function runLoopBody(
 					endAgentStream(stream, newMessages, telemetry, stepCounter.count);
 					return;
 				}
-				// Park at the turn boundary while the process-wide pause gate is
-				// engaged (host /pause). An external abort releases the park so a
-				// cancelled run still unwinds while everything else stays frozen.
-				if (agentPauseGate.paused) {
-					await waitForProcessPause(config, signal);
+				// An external abort releases only this turn, not other loops sharing the gate.
+				if (currentPauseGate().paused) {
+					await waitForPause(config, signal);
 					deliveryLaps?.lap("pausedMs");
 				}
 				const prep = new RequestPreparation(deliveryLaps);
@@ -1722,7 +1721,7 @@ async function runLoopBody(
 				let message: AssistantMessage;
 				let inputsEmitted = false;
 				try {
-					if (agentPauseGate.paused) await waitForProcessPause(config, signal);
+					if (currentPauseGate().paused) await waitForPause(config, signal);
 					message = await streamAssistantResponse(
 						currentContext,
 						config,
@@ -3797,10 +3796,11 @@ async function executeToolCalls(
 		return waits.length === 0 ? undefined : Promise.all(waits).then(() => undefined);
 	};
 
+	const pauseGate = currentPauseGate();
 	// Derive batch readiness from existing dispatch records, not extra participants.
 	const refreshPauseState = (): void => {
 		config.onPauseChange?.(
-			agentPauseGate.paused &&
+			pauseGate.paused &&
 				!signal?.aborted &&
 				records.some(record => !record.started && !record.skipped && !record.toolResultMessage) &&
 				!records.some(record => record.started && !record.toolResultMessage),
@@ -3961,12 +3961,12 @@ async function executeToolCalls(
 			record.skipped = true;
 			return;
 		}
-		// Park before starting this tool while the process-wide pause gate is
+		// Park before starting this tool while the session's pause gate is
 		// engaged. Tools already executing are unaffected (pausing never aborts);
 		// a batch interrupted mid-pause unwinds via the signal checks below.
-		while (agentPauseGate.paused && !record.signal.aborted) {
+		while (pauseGate.paused && !record.signal.aborted) {
 			refreshPauseState();
-			await agentPauseGate.waitUntilResumed(record.signal);
+			await pauseGate.waitUntilResumed(record.signal);
 		}
 		config.onPauseChange?.(false);
 

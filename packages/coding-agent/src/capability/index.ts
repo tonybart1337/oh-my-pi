@@ -8,7 +8,7 @@
  */
 import * as os from "node:os";
 import * as path from "node:path";
-import { getProjectDir, logger } from "@oh-my-pi/pi-utils";
+import { getProjectDir, logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 
 import type { Settings } from "../config/settings";
 import { clearCache as clearFsCache, findRepoRoot, cacheStats as fsCacheStats, invalidate as invalidateFs } from "./fs";
@@ -52,6 +52,7 @@ const cfgDisabledProviderSet = cfgDisabledProviders.map(providerSet);
 
 /** Outstanding {@link initializeWithSettings} holds, oldest first; the newest one is bound. */
 const settingsHolds: { settings: Settings }[] = [];
+const scopedHolds = Symbol("providerSettings");
 
 /** Worker thread: the main thread's bound settings (mirrored), in effect below this thread's own holds. */
 let inheritedBoundSettings: Settings | undefined;
@@ -108,6 +109,8 @@ function notifySwitchListeners(): void {
  * singleton or tests pick up the developer's config.
  */
 export function boundSettings(): Settings | undefined {
+	const scope = sharedSessionState();
+	if (scope) return (scope.get(scopedHolds) as typeof settingsHolds | undefined)?.at(-1)?.settings;
 	return settingsHolds.at(-1)?.settings ?? inheritedBoundSettings;
 }
 
@@ -396,13 +399,16 @@ export async function loadCapability<T>(
  */
 export function initializeWithSettings(activeSettings: Settings): () => void {
 	const hold = { settings: activeSettings };
-	settingsHolds.push(hold);
-	notifySwitchListeners();
+	const scope = sharedSessionState();
+	const holds = scope ? ((scope.get(scopedHolds) as typeof settingsHolds | undefined) ?? []) : settingsHolds;
+	holds.push(hold);
+	if (scope) scope.set(scopedHolds, holds);
+	else notifySwitchListeners();
 	return () => {
-		const index = settingsHolds.indexOf(hold);
+		const index = holds.indexOf(hold);
 		if (index === -1) return;
-		settingsHolds.splice(index, 1);
-		notifySwitchListeners();
+		holds.splice(index, 1);
+		if (!scope) notifySwitchListeners();
 	};
 }
 

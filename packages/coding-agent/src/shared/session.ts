@@ -1,0 +1,182 @@
+import * as path from "node:path";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import type { Model } from "@oh-my-pi/pi-catalog/types";
+import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
+import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../config/model-discovery";
+import { cfgEnabledModels } from "../config/model-settings";
+import { Settings } from "../config/settings";
+import type { ExtensionFactory, ProviderModelConfig } from "../extensibility/extensions/types";
+import { createAgentSession, type CreateAgentSessionResult } from "../sdk";
+import { SessionManager } from "../session/session-manager";
+import type { OpenSpec } from "./types";
+
+interface GatewayProvider {
+	id: string;
+	credential: string;
+	catalog: string;
+	api: "anthropic-messages" | "openai-responses" | "openai-completions";
+	basePath: string;
+	models: Array<
+		Pick<ProviderModelConfig, "id"> &
+			Partial<Pick<ProviderModelConfig, "name" | "reasoning" | "input" | "contextWindow" | "maxTokens">>
+	>;
+}
+
+interface GatewayCatalog {
+	version: number;
+	providers?: GatewayProvider[];
+	errors?: Array<{ credential: string; message: string }>;
+}
+
+async function discover(origin: string, tenant: string): Promise<GatewayProvider[]> {
+	const [profile, credential] = tenant.split(":");
+	const url = new URL(`/t/${tenant}/agent/models`, origin);
+	if (!credential) url.searchParams.set("harness", "omp");
+	const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(35_000) });
+	const catalog = (await response.json()) as GatewayCatalog;
+	const details = catalog.errors?.map(error => `${error.credential}: ${error.message}`).join("; ");
+	if (!response.ok || catalog.version !== 1 || !catalog.providers?.length) {
+		throw new Error(`${tenant}: ${details || `no supported OMP providers (HTTP ${response.status})`}`);
+	}
+	for (const provider of catalog.providers) {
+		const route = new URL(provider.basePath, origin);
+		if (
+			!provider.id.startsWith("agentgw-") ||
+			!provider.credential ||
+			(credential && provider.credential !== credential) ||
+			route.origin !== origin ||
+			!provider.basePath.startsWith("/t/") ||
+			decodeURIComponent(route.pathname.split("/")[2]) !== `${profile}:${provider.credential}` ||
+			!["anthropic-messages", "openai-responses", "openai-completions"].includes(provider.api) ||
+			!provider.models.length ||
+			provider.models.some(model => !model.id)
+		) {
+			throw new Error(`${tenant}: invalid OMP gateway provider`);
+		}
+	}
+	if (details) logger.warn("Gateway credentials unavailable", { tenant, details });
+	return catalog.providers;
+}
+
+async function discoverProviders(spec: OpenSpec): Promise<Map<string, GatewayProvider>> {
+	const origin = new URL(spec.gateway).origin;
+	const results = await Promise.allSettled(spec.tenants.map(tenant => discover(origin, tenant)));
+	const providers = new Map<string, GatewayProvider>();
+	const errors: string[] = [];
+	for (const result of results) {
+		if (result.status === "rejected") errors.push(String(result.reason));
+		else for (const provider of result.value) providers.set(provider.id, provider);
+	}
+	if (!providers.size) throw new Error(`Missing gateway model catalog: ${errors.join("; ")}`);
+	if (errors.length) logger.warn("Gateway discovery incomplete", { errors });
+	return providers;
+}
+
+function gatewayExtension(origin: string, providers: ReadonlyMap<string, GatewayProvider>): ExtensionFactory {
+
+	// A factory, not bound instances: SDK children rebind it to their own API.
+	return omp => {
+		for (const provider of providers.values()) {
+			const { api, credential } = provider;
+			omp.registerProvider(provider.id, {
+				baseUrl: new URL(provider.basePath, origin).href,
+				api,
+				// The gateway injects credentials. Anthropic needs OAuth framing even with a proxy key.
+				apiKey:
+					api === "anthropic-messages"
+						? "sk-ant-oat-stub-gateway-injects-the-real-bearer"
+						: "stub-gateway-injects-the-real-bearer",
+				authHeader: true,
+				nativeAuthApis: [api],
+				headers: { "x-harness": "omp" },
+				models: provider.models.map((model): ProviderModelConfig => {
+					const known = getBundledModel(provider.catalog, model.id);
+					const contextWindow = model.contextWindow ?? known?.contextWindow ?? DISCOVERY_DEFAULT_CONTEXT_WINDOW;
+					return {
+						id: model.id,
+						name: `${model.name ?? model.id} [${credential}]`,
+						reasoning: model.reasoning ?? known?.reasoning,
+						thinking: known?.thinking,
+						input: model.input ?? known?.input ?? ["text"],
+						cost: known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+						contextWindow,
+						maxTokens: model.maxTokens ?? known?.maxTokens ?? Math.min(contextWindow, discoveryDefaultMaxTokens(api)),
+					};
+				}),
+			});
+		}
+		omp.on("before_agent_start", (_event, ctx) => {
+			if (!ctx.model || !providers.has(ctx.model.provider)) throw new Error("Choose a gateway model for this session");
+			const available = ctx.modelRegistry.getAvailable();
+			const search = new Map<string, Model>();
+			for (const model of available) {
+				if (!providers.has(model.provider) || !model.webSearch || !model.cost.input) continue;
+				const best = search.get(model.provider);
+				if (!best || model.cost.input < best.cost.input) search.set(model.provider, model);
+			}
+			const name = ctx.sessionManager.getSessionName();
+			const trace = {
+				"x-harness": "omp",
+				"x-session-id": ctx.sessionManager.getSessionId(),
+				...(name ? { "x-agent-trace-name": encodeURIComponent(name) } : {}),
+			};
+			// Auxiliary roles can run without their own before_agent_start.
+			const route = (model: Model) => {
+				const provider = providers.get(model.provider);
+				if (!provider) return;
+				model.headers = { ...model.headers, ...trace };
+				model.omitMaxOutputTokens = provider.api !== "anthropic-messages";
+				const best = search.get(model.provider);
+				if (model.webSearch && best) model.webSearchModel = `${best.provider}/${best.id}`;
+			};
+			route(ctx.model);
+			for (const model of available) if (model !== ctx.model) route(model);
+		});
+	};
+}
+
+/** Open within the host's session scope; the host owns UI binding and disposal. */
+export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionResult> {
+	if (!sharedSessionState()) throw new Error("Shared session requires a host scope");
+	const { cwd, agentDir, resume } = spec;
+	// In a shared scope init uses loadIsolated and publishes it only to this root's legacy readers.
+	const [settings, providers] = await Promise.all([
+		Settings.init({ cwd, agentDir, overrides: { "startup.quiet": true } }),
+		discoverProviders(spec),
+	]);
+	cfgEnabledModels.override(settings, Array.from(providers.keys(), id => `${id}/**`));
+	settings.overrideModelRoles({ web: "web/hosted" });
+	const manager = resume
+		? await SessionManager.open(resume, path.dirname(resume), undefined, { initialCwd: cwd, throwIfMissing: true })
+		: SessionManager.create(cwd, await SessionManager.getDefaultSessionDirAsync(cwd, agentDir));
+	let result: CreateAgentSessionResult | undefined;
+	try {
+		if (path.resolve(manager.getCwd()) !== path.resolve(cwd)) {
+			throw new Error("Resume session belongs to a different cwd");
+		}
+		result = await createAgentSession({
+			cwd,
+			agentDir,
+			settings,
+			sessionManager: manager,
+			extensions: [gatewayExtension(spec.gateway, providers)],
+			interactivePrompts: true,
+			backgroundLifecycle: "externalHost",
+			autoTitle: true,
+		});
+		const { session } = result;
+		// Saved selectors use exact lookup and can bypass enabledModels on legacy resumes.
+		if (!session.model || !providers.has(session.model.provider)) {
+			const available = session.modelRegistry.getAvailable().filter(model => providers.has(model.provider));
+			const selected = available.find(model => model.id === session.model?.id) ?? available[0];
+			if (!selected) throw new Error(result.modelFallbackMessage ?? "No gateway model available");
+			await session.setModelTemporary(selected);
+		}
+		if (!resume) await manager.ensureOnDisk();
+		return result;
+	} catch (error) {
+		if (result) await result.session.dispose();
+		else await manager.close();
+		throw error;
+	}
+}

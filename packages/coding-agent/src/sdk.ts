@@ -51,6 +51,7 @@ import {
 	writesToolCallsAsText,
 } from "@oh-my-pi/pi-ai/utils/stream-markup-healing";
 import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
+import { sharedSessionState } from "@oh-my-pi/pi-utils";
 import { $env, isBunTestRuntime, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { getAgentDir, getHistoryDbPath, getModelDbPath, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import * as logger from "@oh-my-pi/pi-utils/logger";
@@ -2212,8 +2213,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// follow the newest holder: each top-level session holds both on its settings until disposed,
 	// then hands them back to the previous holder. Subagents and helper sessions never take them,
 	// so a parent's live edits keep reaching discovery and effects.
-	const bindsProcessState = options.bindProcessState !== false && !options.parentTaskPrefix && !options.taskDepth;
-	const restoreProviderToggles = bindsProcessState
+	const bindsSessionPreset = options.bindProcessState !== false && !options.parentTaskPrefix && !options.taskDepth;
+	const bindsProcessState = bindsSessionPreset && !sharedSessionState();
+	const restoreProviderToggles = bindsSessionPreset
 		? logger.time("initializeWithSettings", initializeWithSettings, settings)
 		: undefined;
 	const unbindSessionEffects = bindsProcessState ? bindEffects(settings) : undefined;
@@ -2520,7 +2522,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// The process agent dir's journal is resolved on every write. A session
 	// rooted in another agent dir journals its idle recaps in that dir's
 	// history.db, so they never reach the default journal or its archive.
-	if (path.resolve(agentDir) !== path.resolve(getAgentDir())) {
+	if (sharedSessionState() || path.resolve(agentDir) !== path.resolve(getAgentDir())) {
 		sessionManager.setRecapJournalPath(getHistoryDbPath(agentDir));
 	}
 	const configuredDirs = options.additionalDirectories
@@ -2617,7 +2619,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// The host session's model preset decides its role models before any of them resolve.
 	const recordedModelPreset = sessionManager.getModelPreset();
 	let sessionModelPreset: SessionModelPreset | undefined;
-	if (bindsProcessState) {
+	if (bindsSessionPreset) {
 		sessionModelPreset = startupSessionModelPreset(settings, recordedModelPreset, options.modelPreset);
 		settings.setSessionModelPreset(sessionModelPreset);
 	}
@@ -3336,14 +3338,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		toolSession.getAdvertisedEvalPreludes = () => session?.getAdvertisedEvalPreludes() ?? getEvalPreludes();
 
 		// Wire process-wide internal URL singletons owned by their real classes.
-		// Top-level sessions that bind process state install the active snapshots;
-		// subagents inherit them, and helper sessions leave the host's.
+		// Top-level sessions install the active snapshots (a shared host keeps one per
+		// conversation); subagents inherit them, and helper sessions leave the host's.
 		// Artifact and agent-output URLs resolve via `AgentRegistry.global()` —
 		// the protocol handlers walk each ref's `sessionManager.getArtifactsDir()`,
 		// which collapses to the parent's dir for subagents (they adopt the
 		// parent's ArtifactManager) so one lookup hits everything.
 		const getArtifactsDir = () => sessionManager.getArtifactsDir();
-		if (bindsProcessState) {
+		if (bindsSessionPreset) {
 			setActiveSkills(skills);
 			// Include TTSR rules so `rule://<name>` can resolve them too. They are
 			// registered with the manager and bucketed out before rulebook/always,
@@ -4879,12 +4881,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// Set by the disposer: a rebuild still running must not open a store nothing would close.
 		let skillDescriptionStoreReleased = false;
 		const hintStore =
-			path.resolve(agentDir) === path.resolve(getAgentDir())
+			!sharedSessionState() && path.resolve(agentDir) === path.resolve(getAgentDir())
 				? undefined
 				: (): SkillDescriptionStore | undefined => {
 						if (skillDescriptionStoreReleased) return undefined;
-						ownedSkillDescriptionStore = openSessionSkillDescriptionStore(agentDir);
-						return ownedSkillDescriptionStore ?? sharedSkillDescriptionStore();
+						ownedSkillDescriptionStore ??= openSessionSkillDescriptionStore(agentDir);
+						return ownedSkillDescriptionStore ?? (sharedSessionState() ? undefined : sharedSkillDescriptionStore());
 					};
 		const hintCompressorOptions = {
 			getCostGate: currentCostGate,
@@ -5015,7 +5017,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				// the read tool rejects and hand children the stale set.
 				toolSession.rules = ruleItems;
 				toolSession.activeRules = nextActiveRules;
-				if (bindsProcessState) {
+				if (bindsSessionPreset) {
 					setActiveRules(nextActiveRules);
 				}
 			}
@@ -6333,7 +6335,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			evalToolSession: toolSession,
 			customCommands: customCommandsResult.commands,
 			skills,
-			publishesSkills: bindsProcessState,
+			publishesSkills: bindsSessionPreset,
 			initialSkillVisibility: options.initialSkillVisibility,
 			explicitSkills,
 			mcpNamespaces,
@@ -6492,6 +6494,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		}
 		// A caller-supplied store belongs to the caller (the CLI keeps it in sync itself).
 		if (ownsAuthStorage) createAuthStorageSettingsSync(session, authStorage, modelRegistry);
+		if (ownsAuthStorage && sharedSessionState()) disposeCallbacks.add(() => authStorage.close());
 		// Prompt inputs (rule bucketing, the `tools.format` dialect, personality, …) reach the
 		// head through the settings-wide head refresh below; security settings fold at once (further down).
 		// Privacy applies at once: sent messages re-render without images from the next request.

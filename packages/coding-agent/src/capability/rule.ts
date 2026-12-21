@@ -4,7 +4,7 @@
  * Rules from `.omp/rules`, `.agent(s)/rules`, and plugin rule directories
  * (Markdown with optional frontmatter), translated to a canonical shape.
  */
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 import { LinearRegExp } from "@oh-my-pi/pi-utils/regex";
 import { defineCapability } from ".";
 import type { SourceMeta } from "./types";
@@ -392,21 +392,35 @@ function translateRuleCondition(pattern: string): LinearRegExp {
 	return optimizeRuleCondition(new LinearRegExp(pattern));
 }
 
-let activeRules: readonly Rule[] = [];
+class RuleSnapshot {
+	rules: readonly Rule[] = [];
+	readonly listeners = new Set<() => void>();
+}
 
-/** Observers of {@link setActiveRules} ({@link onActiveRulesChange}). */
-const activeRulesListeners = new Set<() => void>();
+const rulesKey = Symbol("activeRules");
+const globalRules = new RuleSnapshot();
+
+function ruleSnapshot(): RuleSnapshot {
+	const scope = sharedSessionState();
+	if (!scope) return globalRules;
+	const current = scope.get(rulesKey) as RuleSnapshot | undefined;
+	if (current) return current;
+	const snapshot = new RuleSnapshot();
+	scope.set(rulesKey, snapshot);
+	return snapshot;
+}
 
 /** Calls `listener` after the active rule snapshot is replaced; returns the unsubscribe. */
 export function onActiveRulesChange(listener: () => void): () => void {
-	activeRulesListeners.add(listener);
+	const { listeners } = ruleSnapshot();
+	listeners.add(listener);
 	return () => {
-		activeRulesListeners.delete(listener);
+		listeners.delete(listener);
 	};
 }
 
 function notifyActiveRulesListeners(): void {
-	for (const listener of Array.from(activeRulesListeners)) {
+	for (const listener of Array.from(ruleSnapshot().listeners)) {
 		try {
 			listener();
 		} catch (error) {
@@ -416,23 +430,22 @@ function notifyActiveRulesListeners(): void {
 }
 
 /**
- * Process-global snapshot of rules the active session loaded.
+ * Snapshot of rules the active session loaded.
  * Read by internal URL protocol handlers (rule://).
  */
 export function getActiveRules(): readonly Rule[] {
-	return activeRules;
+	return ruleSnapshot().rules;
 }
 
 /** Replace the active rule snapshot. Called once per top-level session. */
 export function setActiveRules(value: readonly Rule[]): void {
-	activeRules = value;
+	ruleSnapshot().rules = value;
 	notifyActiveRulesListeners();
 }
 
 /** Reset the active rule snapshot. Test-only. */
 export function resetActiveRulesForTests(): void {
-	activeRules = [];
-	notifyActiveRulesListeners();
+	setActiveRules([]);
 }
 
 export const ruleCapability = defineCapability<Rule>({

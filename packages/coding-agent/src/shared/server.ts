@@ -1,0 +1,295 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { AgentPauseGate, runWithPauseGate } from "@oh-my-pi/pi-agent-core";
+import { isRecord, type SharedSessionScope, withSharedSession } from "@oh-my-pi/pi-utils";
+import { hasLiveDebugger } from "../dap/session";
+import { hasVmContextOwnedBy } from "../eval/js/context-manager";
+import { livePythonKernelsOwnedBy } from "../eval/py/executor";
+import { heldShellProcesses } from "../exec/bash-executor";
+import { listLeftoverProcesses } from "../exec/session-processes";
+import type { AgentSession } from "../session/agent-session";
+import type { HostedSession as Room } from "./hosting";
+import { control } from "./controls";
+import { hostSession } from "./hosting";
+import { openSession } from "./session";
+import type { OpenSpec } from "./types";
+
+function limit(name: string, fallback: number): number {
+	const value = Number(process.env[name] ?? fallback);
+	if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid ${name}`);
+	return value;
+}
+const maxSessions = limit("OMP_SHARED_MAX_SESSIONS", 16);
+const maxBytes = limit("OMP_SHARED_MAX_MIB", 2048) * 1024 * 1024;
+const idleMs = limit("OMP_SHARED_IDLE_MS", 5 * 60_000);
+const release = process.env.AGENT_OMP_SHARED_HOST;
+
+// The launcher resolves a stable symlink to an immutable release before spawning Bun.
+// Never switch imports under a live agent or treat a missing release as an upgrade.
+function superseded(): boolean {
+	if (!release) return false;
+	try {
+		return fs.realpathSync.native(release) !== import.meta.path;
+	} catch {
+		return false;
+	}
+}
+
+function localUrl(value: unknown, protocol: string): value is string {
+	if (typeof value !== "string") return false;
+	const url = URL.parse(value);
+	return (
+		!!url &&
+		url.protocol === protocol &&
+		["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) &&
+		!url.username &&
+		!url.password
+	);
+}
+
+function openSpec(data: Record<string, unknown>): OpenSpec {
+	const { profile, agentDir, cwd, resume, relay, gateway, tenants } = data;
+	if (
+		typeof profile !== "string" ||
+		!/^[\w-]+$/.test(profile) ||
+		typeof agentDir !== "string" ||
+		!path.isAbsolute(agentDir) ||
+		typeof cwd !== "string" ||
+		!path.isAbsolute(cwd) ||
+		!localUrl(relay, "ws:") ||
+		!localUrl(gateway, "http:") ||
+		!Array.isArray(tenants) ||
+		!tenants.length ||
+		!tenants.every(t => typeof t === "string" && t.split(":")[0] === profile && /^[\w-]+(:[\w-]+)?$/.test(t))
+	) {
+		throw new Error("Invalid launch profile");
+	}
+	const spec: OpenSpec = { profile, agentDir, cwd, gateway, relay, tenants };
+	if (resume != null) {
+		if (typeof resume !== "string" || !path.isAbsolute(resume) || !resume.endsWith(".jsonl"))
+			throw new Error("Invalid journal");
+		const file = fs.realpathSync(resume);
+		if (!file.startsWith(`${fs.realpathSync(path.join(agentDir, "sessions"))}/`))
+			throw new Error("Journal outside profile");
+		spec.resume = file;
+	}
+	return spec;
+}
+
+class Root {
+	readonly gate = new AgentPauseGate();
+	readonly scope: SharedSessionScope;
+	lastUsed = Date.now();
+	clients = 0;
+	usedShell = false;
+	closing = false;
+	constructor(readonly spec: OpenSpec) {
+		this.scope = { ...spec, state: new Map() };
+	}
+	run<T>(fn: () => T): T {
+		return withSharedSession(this.scope, () => runWithPauseGate(this.gate, fn));
+	}
+}
+interface Live {
+	root: Root;
+	session: AgentSession;
+	room: Room;
+}
+const sessions = new Map<string, Live>();
+const opening = new Set<Root>();
+let draining = false;
+let lastOccupied = Date.now();
+function accepting(): boolean {
+	return (
+		!draining &&
+		sessions.size + opening.size < maxSessions &&
+		(!sessions.size || process.memoryUsage.rss() < maxBytes)
+	);
+}
+
+// A sleeping terminal watches this owner-only directory, not the retiring process.
+function marker(id: string): string {
+	if (!/^[\w.-]{1,128}$/.test(id) || id === "." || id === "..") throw new Error("Invalid session id");
+	return path.join(path.dirname(socket), `${id}.active`);
+}
+
+function publish(id: string): void {
+	const file = marker(id);
+	const temp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(temp, socket, { mode: 0o600, flag: "wx" });
+	fs.renameSync(temp, file);
+}
+
+async function open(spec: OpenSpec) {
+	if (spec.resume) {
+		for (const { root, session } of sessions.values()) {
+			if (session.sessionManager.getSessionFile() !== spec.resume) continue;
+			if (root.closing || root.spec.profile !== spec.profile) throw new Error("Journal already in use");
+			root.lastUsed = Date.now();
+			return { id: session.sessionId };
+		}
+		for (const pending of opening) if (pending.spec.resume === spec.resume) throw new Error("Journal is opening");
+	}
+	if (!accepting()) throw new Error("Runtime at capacity");
+	const root = new Root(spec);
+	opening.add(root);
+	try {
+		return await root.run(async () => {
+			const created = await openSession(spec);
+			const { session } = created;
+			let room: Room | undefined;
+			try {
+				const id = session.sessionId;
+				if (sessions.has(id)) throw new Error("Duplicate session id");
+				session.subscribe(event => {
+					root.lastUsed = Date.now();
+					if (event.type === "tool_execution_start" && event.toolName === "bash") root.usedShell = true;
+				});
+				room = await hostSession(session, spec, created);
+				const deadline = Date.now() + 15_000;
+				while (!room.connected()) {
+					if (Date.now() >= deadline) throw new Error("Relay did not connect");
+					await Bun.sleep(50);
+				}
+				root.lastUsed = Date.now();
+				publish(id);
+				sessions.set(id, { root, session, room });
+				return { id };
+			} catch (error) {
+				try {
+					await room?.close();
+				} finally {
+					await session.dispose();
+				}
+				throw error;
+			}
+		});
+	} finally {
+		opening.delete(root);
+		lastOccupied = Date.now();
+	}
+}
+
+function working({ root, session, room }: Live): boolean {
+	return (
+		root.clients > 0 ||
+		room.working() ||
+		session.hasAdmittedSubmission ||
+		session.hasPostPromptWork ||
+		!!session.wakeSources
+	);
+}
+
+function retained({ root, session }: Live): boolean {
+	const owner = session.getEvalKernelOwnerId();
+	if (hasLiveDebugger() || hasVmContextOwnedBy(owner) || livePythonKernelsOwnedBy(owner).length) return true;
+	if (!root.usedShell) return false;
+	const id = session.sessionId;
+	return heldShellProcesses(id).length > 0 || listLeftoverProcesses(id, [], [], () => []).length > 0;
+}
+
+async function close(id: string, live: Live, sleeping = false) {
+	const { root, session, room } = live;
+	if (root.closing || working(live)) throw new Error("Session busy");
+	fs.rmSync(marker(id), { force: true });
+	root.closing = true;
+	try {
+		try {
+			await room.close(sleeping ? "session sleeping" : "session closed");
+		} finally {
+			await session.dispose();
+		}
+	} finally {
+		sessions.delete(id);
+		lastOccupied = Date.now();
+	}
+	return { ok: true };
+}
+
+async function dispatch(route: string, data: Record<string, unknown>) {
+	if (route === "/list") {
+		return {
+			pid: process.pid,
+			accepting: accepting(),
+			sessions: Array.from(sessions, ([id, { root, room }]) => ({
+				id,
+				closing: root.closing,
+				profile: root.spec.profile,
+				agentDir: root.spec.agentDir,
+				cwd: root.scope.cwd,
+				instanceId: room.instanceId,
+			})),
+		};
+	}
+	if (route === "/open") return open(openSpec(data));
+	const id = data.id;
+	if (typeof id !== "string") throw new Error("Missing session id");
+	const live = sessions.get(id);
+	if (!live || live.root.closing) throw new Error("Session not available");
+	const { root, room, session } = live;
+	return root.run(async () => {
+		if (route === "/close") return close(id, live);
+		root.clients++;
+		try {
+			if (route === "/attach") {
+				root.lastUsed = Date.now();
+				return { url: await room.url() };
+			}
+			if (route !== "/control" || !isRecord(data.request)) throw new Error("Invalid request");
+			if (data.request.op !== "controls" && data.request.op !== "usage") root.lastUsed = Date.now();
+			return await control(session, root.gate, root.spec, {
+				sessionId: id,
+				agentHome: root.spec.agentDir,
+				generation: 1,
+				...data.request,
+			});
+		} finally {
+			root.clients--;
+		}
+	});
+}
+
+function sweep() {
+	const now = Date.now();
+	if (!draining && superseded()) draining = true;
+	const grace = draining ? Math.min(idleMs, 10_000) : idleMs;
+	if (sessions.size || opening.size) lastOccupied = now;
+	for (const [id, live] of sessions) {
+		const { root } = live;
+		if (root.closing || root.gate.paused || now - root.lastUsed < grace) continue;
+		root.run(() => {
+			// Reading a transcript and polling the control catalog are not agent work.
+			if (working(live) || retained(live)) root.lastUsed = now;
+			else void close(id, live, true).catch(error => console.error("Idle disposal failed", error));
+		});
+	}
+	if (!sessions.size && !opening.size && (draining || now - lastOccupied >= 60_000)) {
+		draining = true;
+		void server.stop(false).then(() => process.exit(0));
+	}
+}
+
+const socket = process.argv[2];
+if (!socket || !path.isAbsolute(socket)) throw new Error("Expected an absolute Unix socket path");
+const dir = fs.lstatSync(path.dirname(socket));
+if (!dir.isDirectory() || dir.uid !== process.getuid?.() || dir.mode & 0o077 || fs.existsSync(socket))
+	throw new Error("Unsafe shared runtime socket");
+const server = Bun.serve({
+	unix: socket,
+	maxRequestBodySize: 24 * 1024 * 1024,
+	async fetch(request) {
+		try {
+			if (request.method !== "POST") return new Response(null, { status: 405 });
+			const data: unknown = await request.json();
+			if (!isRecord(data)) throw new Error("Expected JSON object");
+			return Response.json(await dispatch(new URL(request.url).pathname, data));
+		} catch (error) {
+			return Response.json({ error: error instanceof Error ? error.message : "Request failed" }, { status: 409 });
+		}
+	},
+});
+fs.chmodSync(socket, 0o600);
+process.on("SIGTERM", () => {
+	draining = true;
+});
+setInterval(sweep, Math.min(10_000, idleMs));
