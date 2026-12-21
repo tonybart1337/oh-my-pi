@@ -38,6 +38,9 @@ there ends only the killed process, so a runaway test run cannot exhaust the mac
 the prompt forbids whole-suite runs and limits the agent to the type check, the collab
 tests, and the test files covering what it changed.
 
+Gates and the build run on the bun version in the repo's `.bun-version`, installed through
+mise for that run only; mise's global bun pin is not changed.
+
 Native addons come prebuilt from npm (`@oh-my-pi/pi-natives-linux-x64@<version>`, one
 `pi_natives.linux-x64.node` since 19.4.1); when the patches touch `crates/` or
 `packages/natives`, that addon is then compiled locally over its prebuilt one, since the

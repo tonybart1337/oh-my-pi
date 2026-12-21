@@ -124,6 +124,17 @@ prepare_natives() {
 		PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH" bun run build:native)
 }
 
+# Upstream builds each release with the exact bun in .bun-version (since 19.8.7); an
+# older one can fail the type check. mise's shims pick MISE_BUN_VERSION over its global
+# pin, which stays the user's.
+use_repo_bun() {
+	local version
+	[[ -f "$REPO/.bun-version" ]] || return 0
+	version=$(<"$REPO/.bun-version")
+	retry mise install --quiet "bun@$version" || return 1
+	export MISE_BUN_VERSION=$version
+}
+
 # Builds HEAD and installs it. Prints the installed build id.
 build_and_install() {
 	local base=$1 version sha id dest
@@ -132,6 +143,7 @@ build_and_install() {
 	id="$version-$sha"
 
 	# Callers run this under `if !`/`||`, where errexit is off: check every step.
+	use_repo_bun >&2 || return 1
 	(cd "$REPO" && retry bun install --frozen-lockfile) >&2 || return 1
 	prepare_natives "$base" >&2 || return 1
 	(cd "$REPO/packages/coding-agent" && bun run check:types && bun test test/collab) >&2 || return 1
@@ -142,7 +154,8 @@ build_and_install() {
 	[[ "$reported" == "omp/$version" ]] || { log "built binary reports '$reported', expected omp/$version"; return 1; }
 	# Shared hosting is opt-in. The first manual install creates this link.
 	if [[ -L "$HOME/.local/lib/omp-shared/current" ]]; then
-		bash "$REPO/fork/install-shared" >&2 || return 1
+		# Shared hosts run on the global bun, so its smoke test must too.
+		env -u MISE_BUN_VERSION bash "$REPO/fork/install-shared" >&2 || return 1
 	fi
 
 	dest="$PREFIX/$id"
