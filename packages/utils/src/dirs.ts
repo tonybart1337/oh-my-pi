@@ -11,6 +11,7 @@
  * — if the env var is set, omp trusts that the migration has been done.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -292,6 +293,8 @@ let projectDir: string | undefined;
 
 /** Get the project directory. */
 export function getProjectDir(): string {
+	const scope = sessionScope.getStore();
+	if (scope) return scope.cwd;
 	if (projectDir === undefined) {
 		let cwd: string | undefined;
 		try {
@@ -319,6 +322,11 @@ export function getProjectDir(): string {
 
 /** Set the project directory. Only the main thread may change the process's OS cwd. */
 export function setProjectDir(dir: string): void {
+	const scope = sessionScope.getStore();
+	if (scope) {
+		scope.cwd = standardizeProjectPath(path.resolve(scope.cwd, dir));
+		return;
+	}
 	const resolved = standardizeProjectPath(path.resolve(dir));
 	if (isMainThread) process.chdir(resolved);
 	projectDir = resolved;
@@ -533,6 +541,7 @@ class DirResolver {
 
 	/** Agent subdirectory, with optional XDG override. */
 	agentSubdir(userAgentDir: string | undefined, subdir: string, xdg?: XdgCategory): string {
+		userAgentDir ??= sessionScope.getStore()?.agentDir;
 		if (!userAgentDir || userAgentDir === this.agentDir) {
 			const cache = this.#agentCache[xdg ?? "config"];
 			const cached = cache.get(subdir);
@@ -795,7 +804,29 @@ export function getProfileRootDir(profile: string | undefined): string {
 }
 /** Get the agent config directory (~/.omp/agent). */
 export function getAgentDir(): string {
-	return dirs.agentDir;
+	return sessionScope.getStore()?.agentDir ?? dirs.agentDir;
+}
+
+/** Async ownership follows one root and its descendants, never the launching client. */
+export interface SharedSessionScope {
+	profile: string;
+	agentDir: string;
+	cwd: string;
+	state: Map<symbol, unknown>;
+}
+const sessionScope = new AsyncLocalStorage<SharedSessionScope>();
+
+export function withSharedSession<T>(scope: SharedSessionScope, fn: () => T): T {
+	return sessionScope.run(scope, fn);
+}
+
+export function sharedSessionState(): Map<symbol, unknown> | undefined {
+	return sessionScope.getStore()?.state;
+}
+
+export function sharedSessionEnv(): Record<string, string> | undefined {
+	const scope = sessionScope.getStore();
+	return scope && { AGENT_PROFILE: scope.profile, PI_CODING_AGENT_DIR: scope.agentDir };
 }
 
 /** Get the project-local config directory (.omp). */

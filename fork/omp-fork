@@ -140,6 +140,10 @@ build_and_install() {
 	local built="$REPO/packages/coding-agent/dist/omp" reported
 	reported=$("$built" --version) || return 1
 	[[ "$reported" == "omp/$version" ]] || { log "built binary reports '$reported', expected omp/$version"; return 1; }
+	# Shared hosting is opt-in. The first manual install creates this link.
+	if [[ -L "$HOME/.local/lib/omp-shared/current" ]]; then
+		bash "$REPO/fork/install-shared" >&2 || return 1
+	fi
 
 	dest="$PREFIX/$id"
 	mkdir -p "$dest" "$(dirname "$BIN")" || return 1

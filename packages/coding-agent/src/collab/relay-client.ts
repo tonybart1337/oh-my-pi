@@ -120,6 +120,8 @@ export interface CollabSocketOptions {
 	wsUrl: string;
 	role: "host" | "guest";
 	key: CryptoKey;
+	/** Local terminal only. Never pass this capability through a proxy or to a remote relay. */
+	loopbackGuestToken?: string;
 }
 
 export class CollabSocket {
@@ -808,9 +810,18 @@ export class CollabSocket {
 	#openSocket(): void {
 		this.#clearBackpressureDrain();
 		const url = `${this.#opts.wsUrl}?role=${this.#opts.role}`;
-		const options = {
-			proxy: getProxyForUrl("collab", new URL(url)),
-		} satisfies Bun.WebSocketOptions;
+		const token = this.#opts.loopbackGuestToken;
+		const target = new URL(url);
+		let options: Bun.WebSocketOptions;
+		if (token !== undefined) {
+			if (this.#opts.role !== "guest" || !["127.0.0.1", "[::1]"].includes(target.hostname)) {
+				throw new Error("Authenticated terminal requires a numeric loopback relay");
+			}
+			// Bun's WebSocket handshake rejects redirects. Bypass configured collab proxies too.
+			options = { headers: { Authorization: `Bearer ${token}` } };
+		} else {
+			options = { proxy: getProxyForUrl("collab", target) };
+		}
 		const ws: WebSocket = Reflect.construct(WebSocket, [url, options]);
 		ws.binaryType = "arraybuffer";
 		this.#ws = ws;

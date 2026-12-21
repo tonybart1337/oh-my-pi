@@ -31,6 +31,7 @@ import {
 	MAIN_CONFIG_FILENAMES,
 	pathIsWithinLexical,
 	procmgr,
+	sharedSessionState,
 } from "@oh-my-pi/pi-utils";
 import { pollFile } from "@oh-my-pi/pi-natives/file-poll";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
@@ -1003,6 +1004,23 @@ export class Settings {
 	 * override or configuration.
 	 */
 	static init(options: SettingsOptions = {}): Promise<Settings> {
+		const scope = sharedSessionState();
+		if (scope) {
+			const pending = Settings.current;
+			if (pending) return pending;
+			const loading = Settings.loadIsolated(options).then(
+				instance => {
+					scope.set(settingsKey, instance);
+					return instance;
+				},
+				error => {
+					scope.delete(loadingKey);
+					throw error;
+				},
+			);
+			scope.set(loadingKey, loading);
+			return loading;
+		}
 		if (globalInstancePromise) return globalInstancePromise;
 
 		const promise = Promise.try(() => new Settings(options).#load());
@@ -1157,15 +1175,17 @@ export class Settings {
 	 * Throws if not initialized.
 	 */
 	static get instance(): Settings {
-		if (!globalInstance) {
+		const instance = currentSettings();
+		if (!instance) {
 			throw new Error("Settings not initialized. Call Settings.init() first.");
 		}
-		return globalInstance;
+		return instance;
 	}
 
 	/** Return the initialized or in-flight global settings without starting a writable load. */
 	static get current(): Promise<Settings> | null {
-		return globalInstancePromise;
+		const scope = sharedSessionState();
+		return scope ? ((scope.get(loadingKey) as Promise<Settings> | undefined) ?? null) : globalInstancePromise;
 	}
 
 	/**
@@ -4989,6 +5009,14 @@ export class Settings {
 const liveSettingsInstances = new Set<WeakRef<Settings>>();
 
 const activeSettingsScope = new AsyncLocalStorage<Settings>();
+const settingsKey = Symbol("settings");
+const loadingKey = Symbol("settingsLoading");
+const sessionBindings = new WeakMap<Settings, Map<PropertyKey, unknown>>();
+
+function currentSettings(): Settings | null {
+	const scope = sharedSessionState();
+	return scope ? ((scope.get(settingsKey) as Settings | undefined) ?? null) : globalInstance;
+}
 
 /**
  * Run extension-owned work with the settings instance of its active session.
@@ -5015,7 +5043,7 @@ function clearBoundSettingsMethods(): void {
 }
 
 export function isSettingsInitialized(): boolean {
-	return globalInstance !== null;
+	return currentSettings() !== null;
 }
 
 /**
@@ -5029,6 +5057,7 @@ export function isSettingsInitialized(): boolean {
 export function findScopedSettings(cwd?: string, agentDir?: string): Settings | undefined {
 	const active = activeSettingsScope.getStore();
 	if (active) return active;
+	if (sharedSessionState()) return currentSettings() ?? undefined;
 
 	const wantCwd = cwd === undefined ? undefined : path.normalize(cwd);
 	const wantAgentDir = agentDir === undefined ? undefined : path.normalize(agentDir);
@@ -5084,19 +5113,26 @@ export const __physicalTargetSegmentsForTesting = physicalTargetSegments;
  */
 export const settings = new Proxy({} as Settings, {
 	get(_target, prop) {
-		if (!globalInstance) {
-			throw new Error("Settings not initialized. Call Settings.init() first.");
-		}
-		if (boundSettingsInstance !== globalInstance) {
+		const instance = Settings.instance;
+		let methods = boundSettingsMethods;
+		if (instance !== globalInstance) {
+			const cached = sessionBindings.get(instance);
+			if (cached) methods = cached;
+			else {
+				methods = new Map();
+				sessionBindings.set(instance, methods);
+			}
+		} else if (boundSettingsInstance !== globalInstance) {
 			clearBoundSettingsMethods();
 			boundSettingsInstance = globalInstance;
+			methods = boundSettingsMethods;
 		}
-		const value = (globalInstance as unknown as Record<PropertyKey, unknown>)[prop];
+		const value = (instance as unknown as Record<PropertyKey, unknown>)[prop];
 		if (typeof value === "function") {
-			const cached = boundSettingsMethods.get(prop);
+			const cached = methods.get(prop);
 			if (cached) return cached;
-			const bound = value.bind(globalInstance);
-			boundSettingsMethods.set(prop, bound);
+			const bound = value.bind(instance);
+			methods.set(prop, bound);
 			return bound;
 		}
 		return value;

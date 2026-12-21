@@ -248,6 +248,8 @@ export interface Participant {
 /** Debounced footer snapshot broadcast by the host. */
 export interface SessionState {
 	isStreaming: boolean;
+	/** Present when a shared root owns a pause gate. */
+	paused?: boolean;
 	queuedMessageCount: number;
 	sessionName?: string;
 	/** Host cwd — display only; the guest never chdirs. */

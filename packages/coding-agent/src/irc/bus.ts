@@ -10,7 +10,7 @@
  */
 
 import { type IrcDeliveryReceipt, type IrcMessage } from "./irc-types";
-import { logger, Snowflake } from "@oh-my-pi/pi-utils";
+import { logger, sharedSessionState, Snowflake } from "@oh-my-pi/pi-utils";
 import { type AgentLifecycleApi, AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
 import type { CustomMessage } from "../session/messages";
@@ -128,10 +128,19 @@ export interface IrcBusApi {
 export type IrcReceiver = (message: IrcMessage) => void | Promise<void>;
 
 export class IrcBus implements IrcBusApi {
+	static readonly #scopeKey = Symbol("IrcBus");
 	static #global: IrcBusApi | undefined;
 
 	/** The installed bus; lazily a local {@link IrcBus} unless a worker installed a proxy. */
 	static global(): IrcBusApi {
+		const scope = sharedSessionState();
+		if (scope) {
+			const existing = scope.get(IrcBus.#scopeKey);
+			if (existing instanceof IrcBus) return existing;
+			const local = new IrcBus();
+			scope.set(IrcBus.#scopeKey, local);
+			return local;
+		}
 		if (!IrcBus.#global) {
 			IrcBus.#global = new IrcBus();
 		}
@@ -140,6 +149,11 @@ export class IrcBus implements IrcBusApi {
 
 	/** The process-global bus if one exists; never creates it (no bus means no message was ever held). */
 	static existing(): IrcBusApi | undefined {
+		const scope = sharedSessionState();
+		if (scope) {
+			const bus = scope.get(IrcBus.#scopeKey);
+			return bus instanceof IrcBus ? bus : undefined;
+		}
 		return IrcBus.#global;
 	}
 
@@ -160,7 +174,7 @@ export class IrcBus implements IrcBusApi {
 	 * message was ever sent, so there is nothing to answer.
 	 */
 	static recordReply(from: string, to: string): void {
-		IrcBus.#global?.recordReply(from, to);
+		IrcBus.existing()?.recordReply(from, to);
 	}
 
 	readonly #registry: AgentRegistryApi;

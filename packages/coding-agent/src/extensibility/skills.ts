@@ -9,6 +9,7 @@ import {
 	prompt,
 	relativePathWithinNormalizedRoot,
 	configBaseDir,
+	sharedSessionState,
 } from "@oh-my-pi/pi-utils";
 import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
 import { richTextToPlainCopy } from "../atoms/format";
@@ -256,24 +257,28 @@ function resolveCollision(
 	};
 }
 
+const skillsKey = Symbol("activeSkills");
 let activeSkills: readonly Skill[] = [];
 
 /**
- * Process-global snapshot of skills the active session loaded.
+ * Snapshot of skills the active session loaded.
  * Read by internal URL protocol handlers (skill://).
  */
 export function getActiveSkills(): readonly Skill[] {
-	return activeSkills;
+	const scope = sharedSessionState();
+	return scope ? ((scope.get(skillsKey) as readonly Skill[] | undefined) ?? []) : activeSkills;
 }
 
 /** Replace the active skill snapshot. Called once per top-level session. */
 export function setActiveSkills(value: readonly Skill[]): void {
-	activeSkills = value;
+	const scope = sharedSessionState();
+	if (scope) scope.set(skillsKey, value);
+	else activeSkills = value;
 }
 
 /** Reset the active skill snapshot. Test-only. */
 export function resetActiveSkillsForTests(): void {
-	activeSkills = [];
+	setActiveSkills([]);
 }
 
 /**

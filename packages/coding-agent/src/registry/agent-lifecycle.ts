@@ -23,7 +23,7 @@
  */
 
 import * as fs from "node:fs/promises";
-import { isEnoent, logger, postmortem, untilAborted } from "@oh-my-pi/pi-utils";
+import { isEnoent, logger, postmortem, sharedSessionState, untilAborted } from "@oh-my-pi/pi-utils";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
 import type { AgentSessionDisposeOptions } from "../session/agent-session-types";
 import { trackLateCleanup } from "../utils/late-cleanup";
@@ -203,12 +203,21 @@ export interface AgentLifecycleApi {
 }
 
 export class AgentLifecycleManager implements AgentLifecycleApi {
+	static readonly #scopeKey = Symbol("AgentLifecycleManager");
 	static #global: AgentLifecycleManager | undefined;
 	/** Lifecycle installed by a worker bootstrap; takes precedence over the local manager. */
 	static #installed: AgentLifecycleApi | undefined;
 
 	/** The installed lifecycle; lazily a local manager bound to {@link AgentRegistry.global}. */
 	static global(): AgentLifecycleApi {
+		const scope = sharedSessionState();
+		if (scope) {
+			const existing = scope.get(AgentLifecycleManager.#scopeKey);
+			if (existing instanceof AgentLifecycleManager) return existing;
+			const local = new AgentLifecycleManager();
+			scope.set(AgentLifecycleManager.#scopeKey, local);
+			return local;
+		}
 		if (AgentLifecycleManager.#installed) return AgentLifecycleManager.#installed;
 		const current = AgentLifecycleManager.#global;
 		if (current) {

@@ -1,7 +1,7 @@
 /**
- * Process-global pause gate for agent loops.
+ * Session pause gate for agent loops.
  *
- * Every agent in a process — main session, in-process subagents, advisor —
+ * Every agent in a session — main session, in-process subagents, advisor —
  * funnels through {@link ../agent-loop!agentLoop}, which polls this gate at its
  * two action boundaries: before each model call and before each tool call
  * starts. Engaging the gate therefore freezes all of them at the next safe
@@ -12,16 +12,17 @@
  *
  * A run's own `AbortSignal` still unwinds a parked loop immediately: the park
  * releases on abort (without releasing the gate), so cancelling one run never
- * requires resuming the whole process.
+ * requires resuming the whole session.
  *
- * Hosts drive the singleton {@link agentPauseGate} (e.g. the TUI `/pause`
- * command); library code only ever reads it.
+ * Hosts can scope session construction with {@link runWithPauseGate}.
+ * Unscoped loops use {@link agentPauseGate} (e.g. the TUI /pause command).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 
 /** Listener invoked with the new state on every pause/resume transition. */
 export type AgentPauseListener = (paused: boolean) => void;
 
-/** Freeze switch shared by every agent loop in the process. See module docs. */
+/** Freeze switch shared by a group of agent loops. */
 export class AgentPauseGate {
 	/** Pending while paused; resolved and cleared on resume. */
 	#gate: PromiseWithResolvers<void> | undefined;
@@ -97,7 +98,7 @@ export class AgentPauseGate {
 	/**
 	 * Park until the gate is released. Resolves immediately when not paused.
 	 * An abort on `signal` releases only this wait — the gate stays engaged —
-	 * so a cancelled run unwinds while the rest of the process stays frozen.
+	 * so a cancelled run unwinds while other loops stay frozen.
 	 */
 	async waitUntilResumed(signal?: AbortSignal): Promise<void> {
 		// Loop: resume() swaps the gate promise, so a pause re-engaged while a
@@ -131,5 +132,16 @@ export class AgentPauseGate {
 	}
 }
 
-/** The process-wide gate polled by the agent loop. */
+/** Default process-wide gate for hosts without a session scope. */
 export const agentPauseGate = new AgentPauseGate();
+
+const pauseScope = new AsyncLocalStorage<AgentPauseGate>();
+
+export function currentPauseGate(): AgentPauseGate {
+	return pauseScope.getStore() ?? agentPauseGate;
+}
+
+/** Agents constructed here retain this gate even when prompted from another async context. */
+export function runWithPauseGate<T>(gate: AgentPauseGate, fn: () => T): T {
+	return currentPauseGate() === gate ? fn() : pauseScope.run(gate, fn);
+}

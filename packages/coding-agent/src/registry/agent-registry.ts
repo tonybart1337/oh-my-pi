@@ -9,7 +9,7 @@
  * revival) and are only removed on explicit release/teardown.
  */
 
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 import type { MCPToolGrant } from "../mcp/manager";
 import { type AgentSessionHandle, isLocalAgentSession } from "../session/agent-session-handle";
 import type { AiuTotals } from "../session/aiu-billing";
@@ -243,11 +243,20 @@ export interface AgentRegistryApi {
 }
 
 export class AgentRegistry implements AgentRegistryApi {
+	static readonly #scopeKey = Symbol("AgentRegistry");
 	static #global: AgentRegistryApi | undefined;
 	#lastProjectMove?: string;
 
 	/** The installed registry; lazily a local {@link AgentRegistry} unless a worker installed a proxy. */
 	static global(): AgentRegistryApi {
+		const scope = sharedSessionState();
+		if (scope) {
+			const existing = scope.get(AgentRegistry.#scopeKey);
+			if (existing instanceof AgentRegistry) return existing;
+			const local = new AgentRegistry();
+			scope.set(AgentRegistry.#scopeKey, local);
+			return local;
+		}
 		if (!AgentRegistry.#global) {
 			AgentRegistry.#global = new AgentRegistry();
 		}

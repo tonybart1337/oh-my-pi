@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as timers from "node:timers/promises";
-import { logger, ptree, raiseOomScore, untilAborted } from "@oh-my-pi/pi-utils";
+import { logger, ptree, raiseOomScore, sharedSessionState, untilAborted } from "@oh-my-pi/pi-utils";
 import { NON_INTERACTIVE_ENV } from "../exec/non-interactive-env";
 import { DapClient } from "./client";
 import type {
@@ -286,10 +286,6 @@ export class DapSessionManager {
 	#cleanupLoopPromise?: Promise<void>;
 	#nextId = 0;
 	#treeOutcomeWaiters = new Set<DapTreeOutcomeWaiter>();
-
-	constructor() {
-		this.#startCleanupTimer();
-	}
 
 	getActiveSession(): DapSessionSummary | null {
 		const session = this.#getActiveSessionOrNull();
@@ -1114,7 +1110,6 @@ export class DapSessionManager {
 
 	#startCleanupTimer(): void {
 		if (this.#cleanupLoopPromise) return;
-		// The manager serves every session in the process; its sweep names none.
 		this.#cleanupLoopPromise = logger.withoutContext(() => this.#runCleanupLoop());
 	}
 
@@ -1124,6 +1119,10 @@ export class DapSessionManager {
 				this.#cleanupIdleSessions();
 			} catch (error) {
 				logger.error("DAP idle session cleanup failed", { error: toErrorMessage(error) });
+			}
+			if (!this.#sessions.size) {
+				this.#cleanupLoopPromise = undefined;
+				break;
 			}
 		}
 	}
@@ -1390,6 +1389,7 @@ export class DapSessionManager {
 			this.#resolveTreeOutcome(session);
 		});
 		this.#sessions.set(session.id, session);
+		this.#startCleanupTimer();
 		if (parentSessionId) {
 			this.#sessions.get(parentSessionId)?.childSessionIds.add(session.id);
 		}
@@ -1840,3 +1840,19 @@ export class DapSessionManager {
 }
 
 export const dapSessionManager = new DapSessionManager();
+const debuggerKey = Symbol("debugger");
+
+export function currentDapSessionManager(): DapSessionManager {
+	const scope = sharedSessionState();
+	if (!scope) return dapSessionManager;
+	const existing = scope.get(debuggerKey);
+	if (existing instanceof DapSessionManager) return existing;
+	const manager = new DapSessionManager();
+	scope.set(debuggerKey, manager);
+	return manager;
+}
+
+export function hasLiveDebugger(): boolean {
+	const manager = sharedSessionState()?.get(debuggerKey);
+	return manager instanceof DapSessionManager && manager.listSessions().some(session => session.status !== "terminated");
+}

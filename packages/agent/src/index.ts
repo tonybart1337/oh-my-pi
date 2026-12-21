@@ -9,7 +9,7 @@ export * from "./wire-tools";
 export * from "./compaction";
 // Output cap sized to the remaining context window
 export * from "./output-budget";
-// Process-global pause gate
+// Agent pause gates
 export * from "./pause";
 // Proxy utilities
 export * from "./proxy";
