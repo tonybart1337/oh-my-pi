@@ -225,6 +225,11 @@ export function getRestorableSessionModels(
 	return [roleModel, defaultModel];
 }
 
+/** Role that candidate `index` of {@link getRestorableSessionModels} was saved under. */
+export function restoredSessionModelRole(index: number, lastModelChangeRole: string | undefined): string | undefined {
+	return index === 0 && lastModelChangeRole !== EPHEMERAL_MODEL_CHANGE_ROLE ? lastModelChangeRole : undefined;
+}
+
 export function getLatestCompactionEntry(entries: readonly SessionEntry[]): CompactionEntry | null {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		if (entries[i].type === "compaction") {

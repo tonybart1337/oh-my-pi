@@ -72,7 +72,7 @@ import {
 } from "./model-roles";
 import type { Settings } from "./settings";
 
-import { cfgDisabledProviders, cfgEnabledModels, cfgModelProviderOrder } from "./model-settings";
+import { cfgDisabledProviders, cfgEnabledModels, cfgModelProviderOrder, cfgResumeLatestModel } from "./model-settings";
 import { cfgRetryFallbackChains } from "../session/settings";
 
 /**
@@ -2083,6 +2083,51 @@ export function resolveSessionModelSelector(
 	const kind = modelKind(resolved.model);
 	if (kind !== "chat" && kind !== "tiny") return undefined;
 	return modelRegistry.hasConfiguredAuth(resolved.model) ? resolved : undefined;
+}
+
+/** A saved session model as resume should run it. */
+export interface RestoredSessionModel {
+	model: Model<Api>;
+	thinkingLevel?: ConfiguredThinkingLevel;
+	/** `resumeLatestModel` replaced the saved model with a newer revision. */
+	upgraded: boolean;
+}
+
+/**
+ * {@link resolveSessionModelSelector} for reopening a session: with `resumeLatestModel` on, a saved
+ * model moves to what its provider's `<family>-latest` selector picks, when that is a newer revision
+ * `enabledModels` allows. A model pinned to an upstream route stays exact.
+ */
+export function resolveResumedSessionModel(
+	modelRegistry: ModelRegistry,
+	selector: string,
+	settings: Settings,
+): RestoredSessionModel | undefined {
+	const saved = resolveSessionModelSelector(modelRegistry, selector);
+	if (!saved) return undefined;
+	const exact = { ...saved, upgraded: false };
+	const { provider, id } = saved.model;
+	if (!cfgResumeLatestModel.get(settings) || getUpstreamPin(saved.model) !== undefined) return exact;
+	const { family, revision } = classifyModel(provider, id);
+	const savedRevision = revision === undefined ? undefined : parseRevision(revision);
+	if (family === undefined || savedRevision === undefined) return exact;
+
+	const kind = modelKind(saved.model);
+	const candidates = filterAvailableModelsByEnabledPatterns(
+		modelRegistry.getProviderModels(provider).filter(model => modelKind(model) === kind),
+		cfgEnabledModels.get(settings),
+		settings,
+	);
+	const latest = parseModelPattern(
+		`${provider}/${family}-latest`,
+		candidates,
+		getModelMatchPreferences(settings),
+	).model;
+	if (!latest) return exact;
+	const latestRevision = classifyModel(latest.provider, latest.id).revision;
+	const parsedLatest = latestRevision === undefined ? undefined : parseRevision(latestRevision);
+	if (!parsedLatest || compareRevision(parsedLatest, savedRevision) <= 0) return exact;
+	return { model: latest, thinkingLevel: automaticThinkingLevel(latest, saved.thinkingLevel), upgraded: true };
 }
 
 /**

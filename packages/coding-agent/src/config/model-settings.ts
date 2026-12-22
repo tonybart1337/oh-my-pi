@@ -179,6 +179,19 @@ export const cfgDisabledProviders = register({
 	pathScoped: { valuesKey: "providers" },
 });
 
+export const cfgResumeLatestModel = register({
+	id: "resumeLatestModel",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "model",
+		group: "Prompt",
+		label: "Resume on Latest Model",
+		description:
+			"Resume a session on the newest model of its saved model's family from the same provider, as the family's -latest selector picks it. Off: resume on the exact saved model",
+	},
+});
+
 export const cfgModelRoleStorage = register({
 	id: "modelRoleStorage",
 	type: "enum",
