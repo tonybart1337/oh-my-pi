@@ -156,6 +156,9 @@ async function open(spec: OpenSpec) {
 				const id = session.sessionId;
 				if (sessions.has(id)) throw new Error("Duplicate session id");
 				session.subscribe(event => {
+					// Notices are not use: a chat whose relay is gone reports every failed reconnect,
+					// which would keep it loaded for good.
+					if (event.type === "notice") return;
 					root.lastUsed = Date.now();
 					if (event.type === "tool_execution_start" && event.toolName === "bash") root.usedShell = true;
 				});
