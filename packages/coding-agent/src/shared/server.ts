@@ -26,6 +26,8 @@ function limit(name: string, fallback: number): number {
 const maxSessions = limit("OMP_SHARED_MAX_SESSIONS", 16);
 const maxBytes = limit("OMP_SHARED_MAX_MIB", 2048) * 1024 * 1024;
 const idleMs = limit("OMP_SHARED_IDLE_MS", 5 * 60_000);
+/** Eval variables survive this much idleness (15 min by default); a resumed chat is told they are gone. */
+const evalIdleMs = 3 * idleMs;
 const release = process.env.AGENT_OMP_SHARED_HOST;
 const poolProfile = process.env.AGENT_OMP_POOL_PROFILE;
 const podGateway = process.env.AGENT_OMP_POOL_GATEWAY;
@@ -64,7 +66,9 @@ function openSpec(data: Record<string, unknown>): OpenSpec {
 	const { profile, agentDir, cwd, resume, relay, gateway, tenants } = data;
 	if (
 		typeof profile !== "string" ||
-		!/^[\w.-]{1,128}$/.test(profile) || profile === "." || profile === ".." ||
+		!/^[\w.-]{1,128}$/.test(profile) ||
+		profile === "." ||
+		profile === ".." ||
 		(poolProfile === undefined ? profile !== "personal" && profile !== "work" : profile !== poolProfile) ||
 		typeof agentDir !== "string" ||
 		!path.isAbsolute(agentDir) ||
@@ -197,9 +201,13 @@ function working({ root, session, room }: Live): boolean {
 	);
 }
 
-function retained({ root, session }: Live): boolean {
+function holdsEvalState({ session }: Live): boolean {
 	const owner = session.getEvalKernelOwnerId();
-	if (hasLiveDebugger() || hasVmContextOwnedBy(owner) || livePythonKernelsOwnedBy(owner).length) return true;
+	return hasVmContextOwnedBy(owner) || livePythonKernelsOwnedBy(owner).length > 0;
+}
+
+function holdsProcesses({ root, session }: Live): boolean {
+	if (hasLiveDebugger()) return true;
 	if (!root.usedShell) return false;
 	const id = session.sessionId;
 	return heldShellProcesses(id).length > 0 || listLeftoverProcesses(id, [], [], () => []).length > 0;
@@ -318,8 +326,9 @@ function sweep() {
 		if (root.closing || root.gate.paused || now - root.lastUsed < grace) continue;
 		root.run(() => {
 			// Reading a transcript and polling the control catalog are not agent work.
-			if (working(live) || retained(live)) root.lastUsed = now;
-			else void close(id, live, true).catch(error => console.error("Idle disposal failed", error));
+			if (working(live) || holdsProcesses(live)) root.lastUsed = now;
+			else if (now - root.lastUsed >= evalIdleMs || !holdsEvalState(live))
+				void close(id, live, true).catch(error => console.error("Idle disposal failed", error));
 		});
 	}
 	if (!sessions.size && !opening.size && (draining || now - lastOccupied >= 60_000)) {
