@@ -463,6 +463,15 @@ separate, run `omp config set session.worktreeScope directory` (or choose
 The all-projects tab still shows sessions across every directory, including
 sessions in deleted worktrees; this setting only narrows the current-folder list.
 
+## Resume on the latest model
+
+A resumed session runs on the exact model it saved. Set `resumeLatestModel: true` (or turn on
+**Resume on Latest Model** in `/settings`) to resume on the newest revision in that model's family
+instead: a session saved on `anthropic/claude-opus-5-5` reopens on what `anthropic/opus-latest`
+selects. The provider and thinking level stay the same, `enabledModels` still applies, and the
+session records the change. An older model you picked on purpose is also replaced on the next
+resume. Models pinned to an upstream route (`model@upstream`) and `--model` stay exact.
+
 ## Child repository discovery
 
 When a session starts outside any repository and exactly one direct child

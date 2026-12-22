@@ -192,6 +192,7 @@ import {
 	getModelMatchPreferences,
 	type ResolvedModelRoleValue,
 	resolveCliModel,
+	resolveResumedSessionModel,
 	resolveSessionModelSelector,
 	sessionModelDiscoveryProviders,
 	withUpstreamPinOf,
@@ -607,7 +608,12 @@ import {
 	type SessionAdvisorsHost,
 } from "./session-advisors";
 import type { SessionContext, TranscriptSessionContextOptions } from "./session-context";
-import { buildSessionContext, getRestorableSessionModels, isTranscriptEntry } from "./session-context";
+import {
+	buildSessionContext,
+	getRestorableSessionModels,
+	isTranscriptEntry,
+	restoredSessionModelRole,
+} from "./session-context";
 import { SHAKE_DELTA_TYPE } from "./shake-delta";
 import {
 	type CacheBridgeEstimate,
@@ -18199,8 +18205,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			let targetModel = explicitModel;
 			let modelFallbackWarning: string | undefined;
 			const restoreSavedModel = !targetModel && !options?.keepModel && targetModelStrings.length > 0;
+			let upgradedModelRole: { role: string | undefined } | undefined;
 			if (restoreSavedModel) {
-				targetModel = await this.#resolveSessionModel(targetModelStrings);
+				// Reloading the open session keeps the model it runs; only reopening one moves it to the latest.
+				const restored = await this.#resolveSessionModel(targetModelStrings, switchingToDifferentSession);
+				targetModel = restored?.model;
+				if (restored?.upgraded) {
+					upgradedModelRole = {
+						role: restoredSessionModelRole(restored.index, this.sessionManager.getLastModelChangeRole()),
+					};
+				}
 			}
 			const freshSelection =
 				freshDefaults && !targetModel && !options?.keepModel ? this.#freshModelSelection() : undefined;
@@ -18288,6 +18302,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						: undefined;
 				if (explicitModel && !routedModelsAreEqual(savedModel, targetModel)) {
 					this.sessionManager.appendModelChange(formatModelStringWithRouting(targetModel));
+				} else if (upgradedModelRole) {
+					this.sessionManager.appendModelChange(formatModelStringWithRouting(targetModel), upgradedModelRole.role);
 				}
 			} else if (freshSelection) {
 				await this.#setModelWithProviderSessionReset(undefined, { restoringSession: true, commit: true });
@@ -18514,13 +18530,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/**
 	 * First restorable saved session model, resolved like startup resume: when
 	 * none is in the catalog, refresh the discovery-backed providers among them
-	 * once and retry.
+	 * once and retry. `reopening` lets `resumeLatestModel` apply.
 	 */
-	async #resolveSessionModel(selectors: readonly string[]): Promise<Model | undefined> {
-		const resolve = (): Model | undefined => {
-			for (const selector of selectors) {
-				const restored = resolveSessionModelSelector(this.#modelRegistry, selector);
-				if (restored) return restored.model;
+	async #resolveSessionModel(
+		selectors: readonly string[],
+		reopening: boolean,
+	): Promise<{ model: Model; upgraded: boolean; index: number } | undefined> {
+		const resolve = () => {
+			for (const [index, selector] of selectors.entries()) {
+				if (reopening) {
+					const restored = resolveResumedSessionModel(this.#modelRegistry, selector, this.settings);
+					if (restored) return { model: restored.model, upgraded: restored.upgraded, index };
+				} else {
+					const restored = resolveSessionModelSelector(this.#modelRegistry, selector);
+					if (restored) return { model: restored.model, upgraded: false, index };
+				}
 			}
 			return undefined;
 		};

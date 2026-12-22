@@ -116,10 +116,11 @@ describe("AgentSession model persistence", () => {
 			modelRoles?: Record<string, string>;
 			persist?: boolean;
 			modelRegistry?: ModelRegistry;
+			settings?: Settings;
 		} = {},
 	) {
 		const modelRegistry = options.modelRegistry ?? sharedModelRegistry;
-		const settings = settingsWith(options.modelRoles);
+		const settings = options.settings ?? settingsWith(options.modelRoles);
 		const created = new AgentSession({
 			agent: new Agent({
 				initialState: {
@@ -380,6 +381,41 @@ describe("AgentSession model persistence", () => {
 			}
 
 			expect(routing(session!.model!)).toBe(expected);
+		});
+	});
+
+	describe.each(["startup resume", "switch session"] as const)("%s with resumeLatestModel", restorePath => {
+		const latest = (family: string) =>
+			modelValue(parseModelPattern(`anthropic/${family}-latest`, sharedModelRegistry.getAvailable()).model!);
+		const OLD_OPUS = "anthropic/claude-opus-4-5";
+		const pinned = `${GLM}@cerebras`;
+		it.each([
+			["moves to the family's latest", true, [], OLD_OPUS, "default", latest, "default"],
+			["keeps the last role", true, [], OLD_OPUS, "smol", latest, "smol"],
+			["stays exact when off", false, [], OLD_OPUS, "default", () => OLD_OPUS, undefined],
+			["respects enabledModels", true, ["anthropic/claude-opus-4-*"], OLD_OPUS, "default", undefined, "default"],
+			["keeps an upstream pin", true, [], pinned, "default", () => pinned, undefined],
+		] as const)("%s", async (_name, on, enabledModels, saved, role, expected, journaled) => {
+			const file = await writeRoleModelSession(saved, saved, role);
+			const settings = Settings.isolated({ resumeLatestModel: on, enabledModels: [...enabledModels] });
+			let target: AgentSession;
+			if (restorePath === "startup resume") {
+				target = await resumeFile(file, settings);
+			} else {
+				const created = createSession({ initialModel: sonnet45, persist: true, settings });
+				await expect(created.session.switchSession(file)).resolves.toBe(true);
+				target = created.session;
+			}
+			const selected = routing(target.model!);
+			if (expected) expect(selected).toBe(expected("opus"));
+			else expect(selected).toMatch(/^anthropic\/claude-opus-4-[678]$/);
+			const changes = modelChanges(target);
+			if (journaled) {
+				expect(changes).toHaveLength(3);
+				expect(changes.at(-1)).toMatchObject({ model: selected, role: journaled });
+			} else {
+				expect(changes).toHaveLength(2);
+			}
 		});
 	});
 

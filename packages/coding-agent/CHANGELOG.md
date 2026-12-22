@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added opt-in `resumeLatestModel`: resuming a session moves its saved model to the newest revision in the same family and provider.
 - Added a shared headless host for trusted local sessions with independent terminal views, per-session pause, automatic wake on send and rolling upgrades. Idle conversations can sleep after five minutes even when left open.
 - Shared terminals now use OMP's interactive welcome, composer, status bar, formatted messages and tool cards.
 - Dedicated profile runtimes reject sessions from other profiles. Kubernetes hosts use the profile's gateway bindings and private relay.

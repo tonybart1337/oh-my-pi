@@ -100,7 +100,7 @@ import {
 	resolveConfiguredModelPatterns,
 	type ResolvedModelRoleValue,
 	resolveModelRoleValue,
-	resolveSessionModelSelector,
+	resolveResumedSessionModel,
 	sessionModelDiscoveryProviders,
 	tryResolveStartupModelRole,
 } from "./config/model-resolver";
@@ -297,7 +297,11 @@ import {
 } from "./session/retry-fallback-chains";
 import { describeUsageFallback } from "./session/retry-fallback-reason";
 import { kUsageLimitRequestProvider } from "./session/turn-recovery";
-import { getReadableCompactionEntry, getRestorableSessionModels } from "./session/session-context";
+import {
+	getReadableCompactionEntry,
+	getRestorableSessionModels,
+	restoredSessionModelRole,
+} from "./session/session-context";
 import { completionRecord, journalCompletion } from "./session/model-usage-journal";
 import { extractSessionInit, SessionManager } from "./session/session-manager";
 import { customSessionStorage } from "./session/session-storage";
@@ -2699,16 +2703,18 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	let modelPatternRetryFallbackRole: string | undefined;
 	let restoredSessionModelIndex = -1;
 	let restoredSessionThinkingLevel: ConfiguredThinkingLevel | undefined;
+	let restoredSessionModelUpgraded = false;
 	if (!hasExplicitModel && !model && sessionModelStrings.length > 0) {
 		logger.time("restoreSessionModel", () => {
 			let failedSessionModel: string | undefined;
 			for (let i = 0; i < sessionModelStrings.length; i++) {
 				const sessionModelStr = sessionModelStrings[i];
-				const restored = resolveSessionModelSelector(modelRegistry, sessionModelStr);
+				const restored = resolveResumedSessionModel(modelRegistry, sessionModelStr, settings);
 				if (restored) {
 					model = restored.model;
 					restoredSessionModelIndex = i;
 					restoredSessionThinkingLevel = restored.thinkingLevel;
+					restoredSessionModelUpgraded = restored.upgraded;
 					break;
 				}
 				failedSessionModel ??= sessionModelStr;
@@ -3761,13 +3767,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		if (!hasExplicitModel && sessionRetryLimit > 0) {
 			const restoreSessionModel = (): boolean => {
 				for (let i = 0; i < sessionRetryLimit; i++) {
-					const restored = resolveSessionModelSelector(modelRegistry, sessionModelStrings[i]);
+					const restored = resolveResumedSessionModel(modelRegistry, sessionModelStrings[i], settings);
 					if (restored) {
 						const restoredModel = restored.model;
 						model = restoredModel;
 						modelFallbackMessage = undefined;
 						restoredSessionModelIndex = i;
 						restoredSessionThinkingLevel = restored.thinkingLevel;
+						restoredSessionModelUpgraded = restored.upgraded;
 						// Recompute thinking-level from scratch against the reclaimed
 						// model: any value derived from the earlier fallback model's
 						// `thinking.defaultLevel` must not become sticky.
@@ -4886,7 +4893,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				: (): SkillDescriptionStore | undefined => {
 						if (skillDescriptionStoreReleased) return undefined;
 						ownedSkillDescriptionStore ??= openSessionSkillDescriptionStore(agentDir);
-						return ownedSkillDescriptionStore ?? (sharedSessionState() ? undefined : sharedSkillDescriptionStore());
+						return (
+							ownedSkillDescriptionStore ?? (sharedSessionState() ? undefined : sharedSkillDescriptionStore())
+						);
 					};
 		const hintCompressorOptions = {
 			getCostGate: currentCostGate,
@@ -6041,6 +6050,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// Only an explicit role alias re-owns a resumed branch; any other explicit model
 			// (subagent revival, SDK callers) keeps the role its history recorded.
 			if (model && options.modelRole) recordInitialModelChange(formatModelStringWithRouting(model));
+			else if (model && restoredSessionModelUpgraded) {
+				sessionManager.appendModelChange(
+					formatModelStringWithRouting(model),
+					restoredSessionModelRole(restoredSessionModelIndex, sessionManager.getLastModelChangeRole()),
+				);
+			}
 			if (persistInitialServiceTier) {
 				sessionManager.appendServiceTierChange(
 					Object.keys(initialServiceTierByFamily).length > 0 ? initialServiceTierByFamily : null,
