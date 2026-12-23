@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
-import { Effort } from "@oh-my-pi/pi-ai";
+import { Effort, type Model } from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "../../src/session/agent-session";
+import { noteServedCredential, standInCredential } from "../../src/session/served-credential";
 import { control } from "../../src/shared/controls";
 import type { OpenSpec } from "../../src/shared/types";
 
@@ -48,5 +49,29 @@ describe("shared session thinking controls", () => {
 		const off = await request(true, { op: "command", command: "/thinking off" });
 		expect(off.response).toEqual({ v: 1, ok: false, error: "thinking_unavailable" });
 		expect(off.applied).toEqual([]);
+	});
+});
+
+describe("gateway account standing in for the model's own", () => {
+	const model = (provider: string) => ({ provider }) as Model;
+	const answer = (credential: string, status = 200) => ({ status, headers: { "x-agentgw-credential": credential } });
+
+	it("names both accounts until the wanted one answers again", () => {
+		const chat = {};
+		const anna = model("agentgw-claude-anna");
+		noteServedCredential(chat, answer("claude-main"), anna);
+		expect(standInCredential(chat, anna)).toEqual({ wanted: "claude-anna", answering: "claude-main" });
+		// Another model's account is none of this one's business.
+		expect(standInCredential(chat, model("agentgw-claude-main"))).toBeUndefined();
+		expect(standInCredential({}, anna)).toBeUndefined();
+		noteServedCredential(chat, answer("claude-anna"), anna);
+		expect(standInCredential(chat, anna)).toBeUndefined();
+	});
+
+	it("takes no refusal or foreign provider for an answer", () => {
+		const chat = {};
+		noteServedCredential(chat, answer("claude-main", 429), model("agentgw-claude-anna"));
+		noteServedCredential(chat, answer("claude-main"), model("openrouter"));
+		expect(standInCredential(chat, model("agentgw-claude-anna"))).toBeUndefined();
 	});
 });

@@ -298,6 +298,7 @@ import {
 	resolveRetryFallbackChainKey,
 } from "./session/retry-fallback-chains";
 import { describeUsageFallback, earliestUsageReset } from "./session/retry-fallback-reason";
+import { noteServedCredential } from "./session/served-credential";
 import { kUsageLimitRequestProvider } from "./session/turn-recovery";
 import {
 	getReadableCompactionEntry,
@@ -5680,6 +5681,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			return await extensionRunner.emitBeforeProviderRequest(payload, model, signal);
 		};
 		const onResponse: SimpleStreamOptions["onResponse"] = async (response, model, signal) => {
+			noteServedCredential(sessionManager, response, model);
 			await extensionRunner.emitAfterProviderResponse(response, model, signal);
 		};
 
