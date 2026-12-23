@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "bun:test";
+import { Effort } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import type { AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { withTimeout } from "@oh-my-pi/pi-utils";
@@ -127,4 +128,40 @@ it("still reaches later chain entries after a credential switch on the fallback"
 	// The credential switch retries the primary once before the chain advances
 	// to MINI and then FLASH; the primary is never restored mid-batch.
 	expect(requests).toEqual([SONNET, SONNET, MINI, FLASH]);
+}, 20_000);
+
+/**
+ * Contract: a bare chain entry inherits an `auto` advisor's policy, so it would
+ * re-enter the primary at whatever effort the main session has by then. A new
+ * effort is no fresh chance within the batch: the walk still never goes back.
+ */
+it("never re-enters an auto advisor's primary at a new effort on bare cyclic chains", async () => {
+	let now = Date.now();
+	vi.spyOn(Date, "now").mockImplementation(() => now);
+	mockSchedulerWaitWithClock();
+	const requests: string[] = [];
+	const advisorMock = createMockModel();
+	const { session } = h.fallback({
+		chains: { advisor: [FLASH], [FLASH]: [SONNET] },
+		roles: { advisor: `${SONNET}:auto` },
+		settings: { "advisor.syncBacklog": "1", "retry.baseDelayMs": 1, "retry.maxRetries": 1 },
+		session: {
+			advisorStreamFn: (model, context, options) => {
+				requests.push(`${sel(model)}:${options?.reasoning}`);
+				if (sel(model) === FLASH) session.setThinkingLevel(Effort.High);
+				now += 1_000;
+				advisorMock.push({ throw: "503 Service Unavailable retry-after-ms=1" });
+				return advisorMock.stream(model, context, options);
+			},
+		},
+	});
+	session.setThinkingLevel(Effort.Low);
+	session.setAdvisorEnabled(true);
+	const gaveUp = advisorGaveUp(session);
+
+	await turn(session, "trigger the cyclic auto advisor chain");
+	await withTimeout(gaveUp, 15_000, "advisor never gave up on the cyclic fallback chains");
+
+	expect(requests.slice(0, 2)).toEqual([`${SONNET}:low`, `${FLASH}:low`]);
+	expect(requests.slice(1).every(request => request.startsWith(FLASH))).toBe(true);
 }, 20_000);

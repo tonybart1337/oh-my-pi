@@ -108,13 +108,17 @@ function makeSession(opts: SessionOptions = {}): ToolSession {
 	if (opts.offline) cfgOffline.set(settings, true);
 	const available = opts.available ?? [SMOL, DEFAULT, SLOW];
 	const apiKey = async () => (opts.apiKey === undefined ? "test-key" : opts.apiKey);
+	const allModels = () => {
+		if (cfgOffline.get(settings)) throw new Error("Offline mode read every provider's catalog");
+		return available;
+	};
 	const modelRegistry = {
-		getAvailable: () => {
-			if (cfgOffline.get(settings)) throw new Error("Offline mode read every provider's catalog");
-			return available;
-		},
+		getAvailable: allModels,
+		getAll: allModels,
 		getAvailableForProviders: (providers: ReadonlySet<string>) =>
 			available.filter(model => providers.has(model.provider)),
+		getProviderModels: (provider: string) => available.filter(model => model.provider === provider),
+		hasProvider: (provider: string) => available.some(model => model.provider === provider),
 		find: (provider: string, id: string) => available.find(model => model.provider === provider && model.id === id),
 		getApiKey: apiKey,
 		resolver: () => apiKey,
