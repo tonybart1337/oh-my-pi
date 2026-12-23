@@ -33,6 +33,17 @@ export function resolveModelCompactionSettings(
 	return applyModelCompactionThreshold(cfgCompaction.get(scope), thresholds, model);
 }
 
+/** The token count at which `model` auto-compacts; undefined when that is off or the window is unknown. */
+export function compactionTokens(
+	scope: ScopeLike,
+	model: { provider: string; id: string; contextWindow: number | null } | null | undefined,
+): number | undefined {
+	const window = model?.contextWindow ?? 0;
+	if (window <= 0) return undefined;
+	const settings = resolveModelCompactionSettings(scope, model);
+	return settings.enabled ? resolveThresholdTokens(window, settings) : undefined;
+}
+
 /** Where auto-compaction triggers for `model` and which setting decides it, for the model hub preview. */
 export function describeModelCompactionPoint(scope: ScopeLike, model: Model): ModelCompactionPoint {
 	const configured = cfgCompaction.get(scope);
@@ -210,6 +221,50 @@ export function previewModelCompactionPoint(
 	if (!planned) return undefined;
 	const summary = summarizePlan(planned.plan);
 	return planned.reset && summary ? `resets: ${summary}` : summary;
+}
+
+/** Compaction points a client offers, besides the largest that fits the model. */
+const LIMIT_STEPS = [100_000, 200_000, 300_000, 400_000, 500_000, 750_000];
+
+/** Where a model compacts, and where else a client may set it to. */
+export interface ModelContextLimit {
+	provider: string;
+	modelId: string;
+	/** The window the model runs with now, and the largest it can be opened to. */
+	window: number;
+	maxWindow: number;
+	/** Absent when auto-compaction is off. */
+	compactsAt?: number;
+	/** Where it compacts without an entry of its own. */
+	defaultAt?: number;
+	/** It has an entry of its own. */
+	own: boolean;
+	/** Input past this many tokens is billed at a higher rate. */
+	premiumFrom?: number;
+	/** Fixed points in tokens, ascending; the last is the window less the room a reply needs. */
+	choices: number[];
+}
+
+export function modelContextLimit(
+	settings: Settings,
+	model: Model,
+	tiers: ContextWindowTiers | undefined,
+): ModelContextLimit | undefined {
+	const window = model.contextWindow ?? 0;
+	if (window <= 0) return undefined;
+	const maxWindow = Math.max(window, tiers?.extended ?? 0);
+	const most = promptBudgetTokens(maxWindow, cfgCompaction.get(settings));
+	return {
+		provider: model.provider,
+		modelId: model.id,
+		window,
+		maxWindow,
+		compactsAt: compactionTokens(settings, model),
+		defaultAt: planTrigger(planModelCompactionEntry(settings, model, undefined, tiers))?.tokens,
+		own: Object.hasOwn(cfgCompactionModelThresholds.get(settings), `${model.provider}/${model.id}`),
+		premiumFrom: model.cost.longContext?.inputThreshold,
+		choices: [...LIMIT_STEPS.filter(step => step < most), most],
+	};
 }
 
 /**

@@ -236,6 +236,8 @@ export interface ContextUsage {
 	tokens: number | null;
 	contextWindow: number | null;
 	percent: number | null;
+	/** Tokens at which the host auto-compacts; absent when that is off and from hosts that predate it. */
+	compactsAt?: number;
 }
 
 export interface Participant {

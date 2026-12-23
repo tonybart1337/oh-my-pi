@@ -4,6 +4,7 @@ import chalk from "@oh-my-pi/pi-utils/chalk";
 import { orderedSettings } from "../config/all-settings";
 import { acknowledgeDefaultIfTracked } from "../modes/default-changes";
 import { type AnySetting, lookup } from "../config/registry";
+import type { SettingTab, SubmenuOption } from "../config/settings-defs";
 import { Settings, settings } from "../config/settings";
 import { initXdg } from "./commands/init-xdg";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
@@ -19,6 +20,8 @@ export interface ConfigCommandArgs {
 	value?: string;
 	flags: {
 		json?: boolean;
+		/** `list --json` prints the settings panel's rows instead of every key. */
+		ui?: boolean;
 		/** `list` shows only the keys this layer sets, with the values as written. */
 		scope?: ConfigScope;
 		/** Extra `config.yml` overlays layered for `get`/`list`; `set`/`reset` always write global config. */
@@ -102,12 +105,16 @@ async function printEntries(entries: [AnySetting, unknown][], json: boolean | un
 
 export async function runConfigCommand(cmd: ConfigCommandArgs): Promise<void> {
 	if (cmd.flags.scope !== undefined && cmd.action !== "list") fail("--scope applies to `config list` only");
+	if (cmd.flags.ui && (cmd.action !== "list" || !cmd.flags.json || cmd.flags.scope !== undefined)) {
+		fail("--ui applies to `config list --json` only");
+	}
 	const readsEffective = cmd.action === "get" || cmd.action === "list";
 	await Settings.init(readsEffective ? { configFiles: cmd.flags.config } : undefined);
 
 	switch (cmd.action) {
 		case "list":
-			if (cmd.flags.scope === undefined) await handleList(cmd.flags.json);
+			if (cmd.flags.ui) await handleListPanel();
+			else if (cmd.flags.scope === undefined) await handleList(cmd.flags.json);
 			else await handleListLayer(cmd.flags.scope, cmd.flags.json);
 			break;
 		case "get":
@@ -139,6 +146,52 @@ async function handleList(json: boolean | undefined): Promise<void> {
 		await printEntries(groups.get(group) ?? [], false);
 		console.log("");
 	}
+}
+
+/**
+ * The rows the settings panel shows, in its order, for a host that draws its own: what each is
+ * called, the choices it offers, its value, and whether the global config sets it. A credential
+ * tells only whether it is set.
+ */
+async function handleListPanel(): Promise<void> {
+	const [{ createSettingsHost }, { SETTING_TABS, TAB_GROUPS }] = await Promise.all([
+		import("../config/settings-ui"),
+		import("../config/settings-defs"),
+	]);
+	const host = createSettingsHost();
+	const global = settings.getGlobalSettings();
+	const rows = [];
+	for (const entry of host.entries) {
+		const setting = lookup(entry.path);
+		const { ui } = entry;
+		if (!setting || !ui || (entry.condition && !entry.condition())) continue;
+		const value = host.get(entry.path);
+		const provenance = setting.provenance(settings);
+		rows.push({
+			id: entry.path,
+			type: entry.type,
+			tab: ui.tab,
+			group: ui.group,
+			label: ui.label,
+			description: ui.description,
+			warning: ui.warning,
+			options: Array.isArray(ui.options)
+				? (ui.options as readonly SubmenuOption[])
+						.filter(option => !option.condition || entry.optionCondition?.(option.condition) !== false)
+						.map(({ value, label, description }) => ({ value, label, description }))
+				: undefined,
+			values: entry.enumValues,
+			ordered: ui.ordered,
+			configured: layerValue(global, setting) !== undefined,
+			overriddenBy: provenance in LAYER_OVERRIDES || provenance === "env" ? provenance : undefined,
+			...(setting.isCredential ? { credential: true, set: !!value } : { value, default: entry.defaultValue }),
+		});
+	}
+	// Sections in the panel's order; ungrouped rows lead their tab. The sort keeps registration order within one.
+	const section = ({ tab, group }: { tab: SettingTab; group?: string }) =>
+		SETTING_TABS.indexOf(tab) * 100 + (group === undefined ? 0 : TAB_GROUPS[tab].indexOf(group) + 1);
+	rows.sort((a, b) => section(a) - section(b));
+	await writeStdout(`${JSON.stringify(rows)}\n`);
 }
 
 /**

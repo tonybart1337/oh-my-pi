@@ -162,3 +162,32 @@ describe("config list --scope", () => {
 		await expectConfigExit({ action: "set", key: "compaction.enabled", value: "false", flags: { scope: "project" } });
 	});
 });
+
+describe("config list --json --ui", () => {
+	it("lists the panel's rows with choices, marks what the config sets, and never prints a credential", async () => {
+		await Bun.write(
+			path.join(agentDir(), "config.yml"),
+			"compaction:\n  thresholdTokens: 300000\nmemory:\n  backend: hindsight\nhindsight:\n  apiToken: secret-token\n",
+		);
+		const text = await runConfig({ action: "list", flags: { json: true, ui: true } });
+		expect(text).not.toContain("secret-token");
+		const rows = JSON.parse(text) as Record<string, unknown>[];
+		const row = (id: string) => rows.find(item => item.id === id);
+		expect(row("compaction.thresholdTokens")).toMatchObject({
+			tab: "context",
+			group: "Compaction",
+			type: "number",
+			label: "Compaction Token Limit",
+			value: 300000,
+			default: -1,
+			configured: true,
+			options: expect.arrayContaining([expect.objectContaining({ value: "500000", label: "500K tokens" })]),
+		});
+		expect(row("extendedContext")).toMatchObject({ value: false, configured: false });
+		expect(row("hindsight.apiToken")).toMatchObject({ credential: true, set: true });
+		expect(row("hindsight.apiToken")).not.toHaveProperty("value");
+		// Rows of one section are together, so a host can print each heading once.
+		const sections = rows.map(item => `${item.tab}/${item.group ?? ""}`);
+		expect(sections.filter((section, index) => section !== sections[index - 1])).toHaveLength(new Set(sections).size);
+	});
+});

@@ -8,6 +8,7 @@ import { formatShakeSummary } from "../session/compaction/types";
 import { computeSessionContextBreakdown } from "../session/context-usage-runtime";
 import { buildSessionContextView } from "../session/context-view";
 import type { ContextViewCategory } from "../session/context-view-model";
+import { modelContextLimit, setModelCompactionPoint } from "../session/model-compaction-threshold";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "../session/usage-display";
 import {
 	formatActiveAccountLabel,
@@ -192,6 +193,7 @@ function contextView(session: AgentSession, request: Record<string, unknown>) {
 		buffer: breakdown.autoCompactBufferTokens,
 		free: breakdown.freeTokens,
 		threshold: breakdown.thresholdTokens,
+		limit: contextLimit(session),
 		rows: groups.map(({ key, group, parent }) => ({
 			key,
 			id: group.id,
@@ -202,6 +204,32 @@ function contextView(session: AgentSession, request: Record<string, unknown>) {
 		})),
 		notices: view.notices ?? [],
 	};
+}
+
+function contextLimit({ model, modelRegistry, settings }: AgentSession) {
+	return model && modelContextLimit(settings, model, modelRegistry.contextWindowTiers(model));
+}
+
+/**
+ * Sets where chats on this session's model compact, for the whole profile; `null` returns the
+ * model to the profile's general policy. Clients name the price of a larger window beforehand.
+ */
+async function setLimit(session: AgentSession, tokens: unknown) {
+	const { model, modelRegistry, settings } = session;
+	const limit = contextLimit(session);
+	if (!model || !limit) fail("limit_unavailable");
+	if (tokens !== null && !limit.choices.some(choice => choice === tokens)) fail("limit_unavailable");
+	try {
+		setModelCompactionPoint(settings, model, tokens === null ? "" : `f${tokens}`, {
+			tiers: modelRegistry.contextWindowTiers(model),
+			confirmed: true,
+		});
+	} catch {
+		// The choice fits the window, so only a higher settings layer refuses it.
+		fail("limit_overridden");
+	}
+	await settings.flush();
+	return contextLimit(session);
 }
 
 async function usage({ modelRegistry }: AgentSession) {
@@ -413,6 +441,7 @@ export async function control(
 		if (request.generation !== GENERATION) fail("stale_session");
 		if (request.op === "usage") return { v: 1, ok: true, usage: await usage(session) };
 		if (request.op === "context") return { v: 1, ok: true, context: contextView(session, request) };
+		if (request.op === "limit") return { v: 1, ok: true, limit: await setLimit(session, request.tokens) };
 		if (request.op === "prompt") return { v: 1, ok: true, message: await prompt(session, request) };
 		if (request.op === "extension") {
 			const message = setToggle(session, request.name, request.enabled);
