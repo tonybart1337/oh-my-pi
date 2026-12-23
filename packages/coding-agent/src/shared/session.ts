@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { claudeUsageProvider, openaiCodexUsageProvider, type UsageProvider } from "@oh-my-pi/pi-ai";
+import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
@@ -163,6 +164,8 @@ function gatewayExtension(origin: string, providers: ReadonlyMap<string, Gateway
 						input: model.input ?? known?.input ?? ["text"],
 						cost: known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 						contextWindow,
+						// The gateway's provider ids match no catalog rule, so the bundled row names the larger window.
+						maxContextWindow: known && resolveMaxContextWindow(known),
 						maxTokens: model.maxTokens ?? known?.maxTokens ?? Math.min(contextWindow, discoveryDefaultMaxTokens(api)),
 					};
 				}),
@@ -228,6 +231,9 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			autoTitle: true,
 		});
 		const { session } = result;
+		// Edits to the profile's settings, from the browser or a terminal, reach a chat that is already open.
+		settings.startWatching();
+		session.addDisposer(() => settings.stopWatching());
 		// Saved selectors use exact lookup and can bypass enabledModels on legacy resumes.
 		if (!session.model || !providers.has(session.model.provider)) {
 			const available = session.modelRegistry.getAvailable().filter(model => providers.has(model.provider));

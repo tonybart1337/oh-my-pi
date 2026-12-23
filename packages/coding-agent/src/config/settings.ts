@@ -1679,12 +1679,13 @@ export class Settings {
 	 * values; a single value this build cannot read keeps its last good value).
 	 * Each poll stats its path through every symlink, so atomic saves and
 	 * retargeted links surface like edits. Arming a poll also schedules one
-	 * reload, so edits that landed before it went live are not lost. Only the
-	 * persisting process-global instance watches; other instances ignore the
-	 * call. Stopped by {@link stopWatching} / {@link cancelPendingSaves}.
+	 * reload, so edits that landed before it went live are not lost. Only a
+	 * persisting process-global instance watches, or a shared session's own;
+	 * other instances ignore the call. Stopped by {@link stopWatching} /
+	 * {@link cancelPendingSaves}.
 	 */
 	startWatching(): void {
-		if (this.#watchingFiles || !this.#persist || this.#savesCancelled || globalInstance !== this) return;
+		if (this.#watchingFiles || !this.#persist || this.#savesCancelled || currentSettings() !== this) return;
 		this.#watchingFiles = true;
 		this.#syncConfigPolls();
 	}

@@ -33,6 +33,7 @@ import { type AgentRef, AgentRegistry } from "../registry/agent-registry";
 import type { AgentSessionEvent } from "../session/agent-session";
 import { toWireEvent } from "../session/loop-end-wire";
 import { stripImagesFromMessage, USER_INTERRUPT_LABEL } from "../session/messages";
+import { compactionTokens } from "../session/model-compaction-threshold";
 import { describeFallbackApplied } from "../session/retry-fallback-reason";
 import type { SessionEntry as StoredSessionEntry } from "../session/session-entries";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "../task/types";
@@ -1612,6 +1613,13 @@ export class CollabHost {
 		// Context numbers come from the status line's facts so guests render exactly
 		// the same anchored, provider-real count the host's own status line shows.
 		const context = this.#ctx.statusLine?.facts().context;
+		const usage = context
+			? {
+					tokens: context.tokens,
+					contextWindow: context.window,
+					percent: context.window > 0 ? (context.tokens / context.window) * 100 : 0,
+				}
+			: session.getContextUsage();
 		return {
 			isStreaming: session.isStreaming,
 			paused: this.#ctx.pauseGate?.paused,
@@ -1623,13 +1631,7 @@ export class CollabHost {
 			cwd: this.#ctx.sessionManager.getCwd(),
 			model: session.model,
 			thinkingLevel: session.thinkingLevel,
-			contextUsage: context
-				? {
-						tokens: context.tokens,
-						contextWindow: context.window,
-						percent: context.window > 0 ? (context.tokens / context.window) * 100 : 0,
-					}
-				: session.getContextUsage(),
+			contextUsage: usage && { ...usage, compactsAt: compactionTokens(session.settings, session.model) },
 			participants: this.participants,
 			continueShortcuts: [...cfgContinueShortcuts.get(this.#ctx.settings)],
 			guestRetry: true,

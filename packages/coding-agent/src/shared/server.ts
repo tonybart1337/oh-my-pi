@@ -10,6 +10,7 @@ import { heldShellProcesses } from "../exec/bash-executor";
 import { listLeftoverProcesses } from "../exec/session-processes";
 import type { AgentSession } from "../session/agent-session";
 import { USER_INTERRUPT_LABEL } from "../session/messages";
+import { compactionTokens } from "../session/model-compaction-threshold";
 import { AUTO_THINKING } from "../thinking/levels";
 import { writeFileAtomicallySync } from "../utils/atomic-file";
 import type { HostedSession as Room } from "./hosting";
@@ -226,7 +227,14 @@ function captureDisplay(session: AgentSession) {
 		model: session.model?.name || session.model?.id || null,
 		thinkingLevel: session.thinkingLevel ?? null,
 		thinkingAuto: session.configuredThinkingLevel() === AUTO_THINKING,
-		contextUsage: usage ? { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent } : null,
+		contextUsage: usage
+			? {
+					tokens: usage.tokens,
+					contextWindow: usage.contextWindow,
+					percent: usage.percent,
+					compactsAt: compactionTokens(session.settings, session.model),
+				}
+			: null,
 		prediction: prediction(session),
 	};
 	// Disposal can append a session_exit record. Stamp the final journal, not the live one.

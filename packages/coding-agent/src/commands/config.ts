@@ -30,6 +30,9 @@ export default class Config extends Command {
 
 	static flags = {
 		json: Flags.boolean({ description: "Output JSON" }),
+		ui: Flags.boolean({
+			description: "With list --json: the settings panel's rows with labels, sections and choices, for hosts that draw one",
+		}),
 		scope: Flags.string({
 			description:
 				'With list: only the keys the "global" (config.yml in the agent dir) or "project" (<cwd>/.omp) layer sets, as written',
@@ -52,6 +55,7 @@ export default class Config extends Command {
 			value,
 			flags: {
 				json: flags.json,
+				ui: flags.ui,
 				scope: flags.scope as ConfigScope | undefined,
 				config: flags.config,
 			},
