@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets
+
+### Fixed
+
+- Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
+
 ## [19.8.14] - 2026-12-24
 
 ### Added
