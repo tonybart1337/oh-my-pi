@@ -9,6 +9,7 @@ import { computeSessionContextBreakdown } from "../session/context-usage-runtime
 import { buildSessionContextView } from "../session/context-view";
 import type { ContextViewCategory } from "../session/context-view-model";
 import { modelContextLimit, setModelCompactionPoint } from "../session/model-compaction-threshold";
+import { accounts, excludeAccounts, leaveExcludedAccount } from "./accounts";
 import { standInCredential } from "../session/served-credential";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "../session/usage-display";
 import {
@@ -123,6 +124,7 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		...(standIn ? { standIn } : {}),
 		thinking: thinking(session),
 		extensions: toggles(session),
+		accounts: accounts(session),
 		...(working ? {} : { prediction: prediction(session) }),
 	};
 }
@@ -449,6 +451,12 @@ export async function control(
 		if (request.op === "extension") {
 			const message = setToggle(session, request.name, request.enabled);
 			return { v: 1, ok: true, message, controls: controls(session, gate) };
+		}
+		if (request.op === "accounts") {
+			if (!excludeAccounts(session, request.excluded)) fail("accounts_unavailable");
+			// A running turn finishes on its account first, which the client need not wait for.
+			if (!busy(session)) await leaveExcludedAccount(session);
+			return { v: 1, ok: true, controls: controls(session, gate) };
 		}
 		const message = await mutate(session, gate, request);
 		return { v: 1, ok: true, message, controls: controls(session, gate) };

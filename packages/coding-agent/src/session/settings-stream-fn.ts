@@ -18,6 +18,7 @@ import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/o
 import { serverSideFallbackModels } from "@oh-my-pi/pi-catalog/compat/server-side-fallback";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
+import { EXCLUDE_HEADER, excludedAccounts, gatewayAccount } from "./gateway-accounts";
 import { type AnthropicSlowModeLanes, anthropicSlowModeLanes } from "./anthropic-slow-mode";
 
 import {
@@ -215,8 +216,13 @@ export function createSettingsAwareStreamFn(
 			streamOptions?.maxTokens,
 			tokenizer,
 		);
+		// Read per call: an account turned off mid-turn is out of the gateway's fallback for the next request.
+		const excluded = excludedAccounts(settings);
 		const merged: SimpleStreamOptions = {
 			...streamOptions,
+			...(excluded.length > 0 && gatewayAccount(model.provider)
+				? { headers: { ...streamOptions?.headers, [EXCLUDE_HEADER]: excluded.join(",") } }
+				: {}),
 			maxTokens,
 			estimatedPromptTokens,
 			// Turn recovery owns Stencil retries and fallback. Never start a fresh transport retry loop per turn retry.
