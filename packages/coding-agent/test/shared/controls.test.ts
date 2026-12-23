@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
 import { Effort, type Model } from "@oh-my-pi/pi-ai";
+import { Settings } from "../../src/config/settings";
 import type { AgentSession } from "../../src/session/agent-session";
 import { noteServedCredential, standInCredential } from "../../src/session/served-credential";
 import { control } from "../../src/shared/controls";
@@ -19,7 +20,8 @@ async function request(requiresEffort: boolean, body: Record<string, unknown>) {
 			reasoning: true,
 			thinking: { mode: "budget", efforts: [Effort.Low, Effort.High], requiresEffort },
 		},
-		modelRegistry: { getAvailable: () => [] },
+		settings: Settings.isolated({}),
+		modelRegistry: { getAvailable: () => [], getAll: () => [] },
 		thinkingLevel: Effort.High,
 		configuredThinkingLevel: () => Effort.High,
 		setThinkingLevel: (level: unknown) => applied.push(level),

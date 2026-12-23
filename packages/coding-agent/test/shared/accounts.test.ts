@@ -1,0 +1,171 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import * as path from "node:path";
+import { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
+import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { TempDir } from "@oh-my-pi/pi-utils";
+import { cfgDisabledProviders } from "../../src/config/model-settings";
+import { Settings } from "../../src/config/settings";
+import type { AgentSession } from "../../src/session/agent-session";
+import type { SessionEntry } from "../../src/session/session-entries";
+import { createSettingsAwareStreamFn } from "../../src/session/settings-stream-fn";
+import { leaveExcludedAccount, restoreAccounts } from "../../src/shared/accounts";
+import { control } from "../../src/shared/controls";
+import type { OpenSpec } from "../../src/shared/types";
+import { createSubagentSettings } from "../../src/task/executor";
+
+const opus = getBundledModel("anthropic", "claude-opus-5-6") as Model;
+const haiku = getBundledModel("anthropic", "claude-haiku-5-5") as Model;
+const on = (account: string, model: Model) => ({ ...model, provider: `agentgw-${account}` }) as Model;
+const MODELS = [
+	on("main", haiku),
+	on("main", opus),
+	on("sly", haiku),
+	on("sly", opus),
+	on("codex", { ...opus, id: "sol" }),
+];
+
+const dirs: TempDir[] = [];
+afterEach(async () => {
+	for (const dir of dirs.splice(0)) await dir.remove();
+});
+
+async function chat(config: string, model: Model) {
+	const dir = await TempDir.create("@omp-accounts-");
+	dirs.push(dir);
+	const agentDir = dir.path();
+	await Bun.write(path.join(agentDir, "config.yml"), config);
+	const settings = await Settings.loadIsolated({ cwd: agentDir, agentDir });
+	const entries: SessionEntry[] = [];
+	const turn = { end: undefined as (() => void) | undefined, done: Promise.resolve() };
+	const session = {
+		sessionId: "s1",
+		settings,
+		model,
+		isDisposed: false,
+		queuedMessageCount: 0,
+		get isStreaming() {
+			return !!turn.end;
+		},
+		waitForStreamEnd: () => turn.done,
+		getContextUsage: () => undefined,
+		configuredThinkingLevel: () => undefined,
+		modelRegistry: {
+			getAll: () => MODELS,
+			getAvailable: () => MODELS.filter(m => !cfgDisabledProviders.get(settings).includes(m.provider)),
+		},
+		sessionManager: {
+			appendCustomEntry: (customType: string, data: unknown) =>
+				entries.push({ type: "custom", customType, data } as SessionEntry),
+		},
+		async setModelTemporary(next: Model) {
+			session.model = next;
+		},
+	};
+	const exclude = async (excluded: unknown) =>
+		(await control(session as unknown as AgentSession, new AgentPauseGate(), { agentDir } as OpenSpec, {
+			sessionId: "s1",
+			agentHome: agentDir,
+			generation: 1,
+			op: "accounts",
+			excluded,
+		})) as {
+			ok: boolean;
+			error?: string;
+			controls: { accounts: { list: { name: string; allowed: boolean }[]; own: boolean } };
+		};
+	const startTurn = () => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		turn.done = promise;
+		turn.end = () => {
+			turn.end = undefined;
+			resolve();
+		};
+		return turn.end;
+	};
+	return { session, settings, entries, exclude, startTurn, file: path.join(agentDir, "config.yml") };
+}
+
+const allowed = (answer: Awaited<ReturnType<Awaited<ReturnType<typeof chat>>["exclude"]>>) =>
+	answer.controls.accounts.list.filter(account => account.allowed).map(account => account.name);
+
+describe("the accounts a chat may use", () => {
+	it("follow the profile until the chat has its own, which outlives sleep and never touches the profile", async () => {
+		const { settings, entries, exclude, file } = await chat(
+			"disabledProviders: [ollama, agentgw-codex]\n",
+			on("main", opus),
+		);
+		const own = await exclude(["sly"]);
+		expect(allowed(own)).toEqual(["main", "codex"]);
+		expect(own.controls.accounts.own).toBe(true);
+		// What the profile turns off besides accounts stays off.
+		expect(cfgDisabledProviders.get(settings)).toContain("ollama");
+		expect(await Bun.file(file).text()).toBe("disabledProviders: [ollama, agentgw-codex]\n");
+
+		const woken = await chat("disabledProviders: [agentgw-codex]\n", on("main", opus));
+		restoreAccounts(woken.settings, entries);
+		expect(cfgDisabledProviders.get(woken.settings)).toEqual(["agentgw-sly"]);
+
+		const back = await exclude(null);
+		expect(allowed(back)).toEqual(["main", "sly"]);
+		expect(back.controls.accounts.own).toBe(false);
+		const followed = await chat("disabledProviders: [agentgw-codex]\n", on("main", opus));
+		restoreAccounts(followed.settings, entries);
+		expect(cfgDisabledProviders.get(followed.settings)).toEqual(["agentgw-codex"]);
+	});
+
+	it("apply to agents already running under the chat", async () => {
+		const { settings, exclude } = await chat("{}\n", on("main", opus));
+		const agent = createSubagentSettings(settings);
+		await exclude(["codex"]);
+		expect(cfgDisabledProviders.get(agent)).toEqual(["agentgw-codex"]);
+	});
+
+	it("move the chat to the same model on another account, else to the default model", async () => {
+		const { session, exclude } = await chat(
+			"modelRoles:\n  default: agentgw-main/claude-opus-5-6\n",
+			on("sly", haiku),
+		);
+		await exclude(["sly"]);
+		expect(session.model).toMatchObject({ provider: "agentgw-main", id: haiku.id });
+		session.model = on("codex", { ...opus, id: "sol" });
+		await exclude(["codex"]);
+		expect(session.model).toMatchObject({ provider: "agentgw-main", id: opus.id });
+	});
+
+	it("let a running turn finish where it is before moving", async () => {
+		const { session, exclude, startTurn } = await chat("{}\n", on("sly", opus));
+		const endTurn = startTurn();
+		expect((await exclude(["sly"])).ok).toBe(true);
+		expect(session.model.provider).toBe("agentgw-sly");
+		endTurn();
+		await leaveExcludedAccount(session as unknown as AgentSession);
+		expect(session.model.provider).toBe("agentgw-main");
+	});
+
+	it("refuse to leave a chat without any, and names it does not know", async () => {
+		const { entries, exclude } = await chat("{}\n", on("main", opus));
+		for (const bad of [["main", "sly", "codex"], ["nobody"], "sly", undefined]) {
+			expect(await exclude(bad)).toMatchObject({ ok: false, error: "accounts_unavailable" });
+		}
+		expect(entries).toEqual([]);
+	});
+
+	it("reach the gateway with each request, so it does not fall back to an excluded one", async () => {
+		const { settings, exclude } = await chat("{}\n", on("main", opus));
+		const sent: SimpleStreamOptions[] = [];
+		const stream = createSettingsAwareStreamFn(settings, ((_model, _context, options) => {
+			sent.push(options!);
+		}) as Parameters<typeof createSettingsAwareStreamFn>[1]);
+		const context = { systemPrompt: [], messages: [] } as unknown as Parameters<typeof stream>[1];
+		stream(on("main", opus), context, { headers: { a: "b" } });
+		await exclude(["sly", "codex"]);
+		stream(on("main", opus), context, { headers: { a: "b" } });
+		stream(opus, context, {});
+		expect(sent.map(options => options.headers)).toEqual([
+			{ a: "b" },
+			{ a: "b", "x-agentgw-exclude": "sly,codex" },
+			undefined,
+		]);
+	});
+});

@@ -5,11 +5,12 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../config/model-discovery";
-import { cfgEnabledModels } from "../config/model-settings";
+import { cfgDisabledProviders, cfgEnabledModels } from "../config/model-settings";
 import { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderModelConfig } from "../extensibility/extensions/types";
 import { createAgentSession, type CreateAgentSessionResult } from "../sdk";
 import { SessionManager } from "../session/session-manager";
+import { allowedModel, leaveExcludedAccount, onExcludedAccount, restoreAccounts } from "./accounts";
 import type { OpenSpec } from "./types";
 
 interface GatewayProvider {
@@ -220,6 +221,7 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		if (path.resolve(manager.getCwd()) !== path.resolve(cwd)) {
 			throw new Error("Resume session belongs to a different cwd");
 		}
+		restoreAccounts(settings, manager.getEntriesView());
 		result = await createAgentSession({
 			cwd,
 			agentDir,
@@ -234,10 +236,15 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		// Edits to the profile's settings, from the browser or a terminal, reach a chat that is already open.
 		settings.startWatching();
 		session.addDisposer(() => settings.stopWatching());
-		// Saved selectors use exact lookup and can bypass enabledModels on legacy resumes.
-		if (!session.model || !providers.has(session.model.provider)) {
-			const available = session.modelRegistry.getAvailable().filter(model => providers.has(model.provider));
-			const selected = available.find(model => model.id === session.model?.id) ?? available[0];
+		const stopFollowing = cfgDisabledProviders.listen(settings, () => {
+			leaveExcludedAccount(session).catch(error =>
+				logger.warn("Cannot leave an excluded account", { error: String(error) }),
+			);
+		});
+		session.addDisposer(stopFollowing);
+		// Saved selectors use exact lookup and can bypass enabledModels and disabledProviders on resumes.
+		if (!session.model || !providers.has(session.model.provider) || onExcludedAccount(session)) {
+			const selected = allowedModel(session);
 			if (!selected) throw new Error(result.modelFallbackMessage ?? "No gateway model available");
 			await session.setModelTemporary(selected);
 		}

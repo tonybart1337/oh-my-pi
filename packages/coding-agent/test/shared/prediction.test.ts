@@ -20,7 +20,7 @@ function hosted(reply: string) {
 		sessionManager,
 		messages,
 		model: { provider: "anthropic", id: "claude-sonnet-4-5", api: "anthropic-messages" },
-		modelRegistry: { getAvailable: () => [] },
+		modelRegistry: { getAvailable: () => [], getAll: () => [] },
 		configuredThinkingLevel: () => undefined,
 		queuedMessageCount: 0,
 		isStreaming: false,
