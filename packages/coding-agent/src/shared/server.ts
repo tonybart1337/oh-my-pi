@@ -15,6 +15,7 @@ import { writeFileAtomicallySync } from "../utils/atomic-file";
 import type { HostedSession as Room } from "./hosting";
 import { control } from "./controls";
 import { hostSession } from "./hosting";
+import { predictReplies, prediction } from "./prediction";
 import { openSession } from "./session";
 import type { OpenSpec } from "./types";
 
@@ -172,6 +173,7 @@ async function open(spec: OpenSpec) {
 					if (Date.now() >= deadline) throw new Error("Relay did not connect");
 					await Bun.sleep(50);
 				}
+				predictReplies(session);
 				root.lastUsed = Date.now();
 				publish(id);
 				sessions.set(id, { root, session, room });
@@ -225,6 +227,7 @@ function captureDisplay(session: AgentSession) {
 		thinkingLevel: session.thinkingLevel ?? null,
 		thinkingAuto: session.configuredThinkingLevel() === AUTO_THINKING,
 		contextUsage: usage ? { tokens: usage.tokens, contextWindow: usage.contextWindow, percent: usage.percent } : null,
+		prediction: prediction(session),
 	};
 	// Disposal can append a session_exit record. Stamp the final journal, not the live one.
 	return () => {
