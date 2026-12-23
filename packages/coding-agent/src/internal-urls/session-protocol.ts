@@ -9,9 +9,12 @@
  *   (accepts full id or unique prefix). Supports
  *   `?detail=brief|normal|full|user:full,call:brief|brief,user:full`, `?budget=<chars>`,
  *   and `?turns=-5|1,3` (one turn or an inclusive range).
+ *   A full id is also found among the other profiles' sessions; `?profile=<name>` looks there first.
  */
 import * as fs from "node:fs/promises";
-import { getSessionsDir } from "@oh-my-pi/pi-utils/dirs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { getAgentDir, getBaseConfigRoot, getSessionsDir } from "@oh-my-pi/pi-utils/dirs";
 import { readerIncludesThinking } from "@oh-my-pi/snapcompact";
 import sessionPromptDoc from "../prompts/internal-urls/session.md" with { type: "text" };
 import {
@@ -146,6 +149,45 @@ async function listProjectSessions(cwd: string): Promise<SessionInfo[]> {
 	return scanned.length > 0 ? scanned : listing.sessions;
 }
 
+/** Agent directories of every profile on this machine, by profile name: omp's own and the `agent` launcher's. */
+async function profileAgentDirs(): Promise<Map<string, string>> {
+	const base = getBaseConfigRoot();
+	const agentDir = getAgentDir();
+	const launcher =
+		path.basename(agentDir) === "omp-home"
+			? path.dirname(path.dirname(agentDir))
+			: path.join(os.homedir(), ".local/share/agent");
+	const names = (dir: string) => fs.readdir(dir).catch(() => []);
+	const [native, launched] = await Promise.all([names(path.join(base, "profiles")), names(launcher)]);
+	return new Map([
+		["native", path.join(base, "agent")],
+		...native.map(name => [name, path.join(base, "profiles", name, "agent")] as const),
+		...launched.map(name => [name, path.join(launcher, name, "omp-home")] as const),
+	]);
+}
+
+/** The session whose file carries the full id, in `profile` first, then this profile, then any other. */
+async function findInProfiles(id: string, profile: string | null): Promise<SessionInfo | undefined> {
+	if (!/^[0-9a-z-]{20,64}$/i.test(id)) return undefined;
+	const profiles = await profileAgentDirs();
+	const named = profile === null ? undefined : profiles.get(profile);
+	const roots = new Set([...(named ? [getSessionsDir(named)] : []), getSessionsDir()]);
+	for (const dir of profiles.values()) roots.add(getSessionsDir(dir));
+	const files = new Bun.Glob(`*/*_${id}.jsonl`);
+	for (const root of roots) {
+		try {
+			for await (const file of files.scan({ cwd: root, absolute: true })) {
+				const listing = await listSessionsForPicker(path.dirname(file), new FileSessionStorage(), new Set());
+				const found = matchSession(listing.sessions, id) ?? matchSession(await listing.complete, id);
+				if (found) return found;
+			}
+		} catch {
+			// A profile without sessions, or one this user cannot read.
+		}
+	}
+	return undefined;
+}
+
 /** Read-only protocol handler for past conversation transcripts (`session://`). */
 export class SessionProtocolHandler implements ProtocolHandler {
 	readonly scheme = "session";
@@ -162,7 +204,9 @@ export class SessionProtocolHandler implements ProtocolHandler {
 	async resolve(url: InternalUrl, context?: ResolveContext): Promise<InternalResource> {
 		const cwd = context?.cwd ?? process.cwd();
 		const targetId = decodeURIComponent(url.rawHost || url.hostname).trim();
-		const local = await listProjectSessions(cwd);
+		const profile = url.searchParams.get("profile");
+		let found = targetId && profile !== null ? await findInProfiles(targetId, profile) : undefined;
+		const local = found ? [] : await listProjectSessions(cwd);
 
 		if (!targetId) {
 			const lines = ["# Recent Sessions", ""];
@@ -185,7 +229,7 @@ export class SessionProtocolHandler implements ProtocolHandler {
 			};
 		}
 
-		let found = matchSession(local, targetId);
+		found ??= matchSession(local, targetId) ?? (await findInProfiles(targetId, profile));
 		if (!found) {
 			const allListing = await listAllSessionsForPicker(new FileSessionStorage(), new Set(), getSessionsDir());
 			found = matchSession(allListing.sessions, targetId) ?? matchSession(await allListing.complete, targetId);
