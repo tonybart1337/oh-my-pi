@@ -15,6 +15,7 @@ import {
 	usageReportIdentity,
 } from "../slash-commands/helpers/active-oauth-account";
 import { AUTO_THINKING, canTurnThinkingOff, parseConfiguredThinkingLevel } from "../thinking/levels";
+import { prediction } from "./prediction";
 import type { OpenSpec } from "./types";
 
 // A shared host never switches the session behind an open handle.
@@ -118,6 +119,7 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		...(model ? { model: { provider: model.provider, id: model.id } } : {}),
 		thinking: thinking(session),
 		extensions: toggles(session),
+		...(working ? {} : { prediction: prediction(session) }),
 	};
 }
 
