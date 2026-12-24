@@ -272,8 +272,8 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			await session.setModelTemporary(selected);
 		}
 		if (spec.about) {
-			const model = sideChatModel(session);
-			if (model) await session.setModelTemporary(model);
+			const start = sideChatModel(session);
+			if (start) await session.setModelTemporary(start.model, start.thinkingLevel);
 			if (spec.about.title) await session.setSessionName(`About ${spec.about.title}`, "user");
 		}
 		if (!resume) await manager.ensureOnDisk();
