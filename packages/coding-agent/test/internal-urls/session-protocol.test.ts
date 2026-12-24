@@ -57,6 +57,30 @@ describe("session:// across profiles", () => {
 		expect(await read(`session://${ID}?profile=personal`)).toContain("kept in personal");
 	});
 
+	it("reads one of its subagents, names them, and says which there are for a wrong one", async () => {
+		await save("personal", "kept in personal");
+		const dir = path.join(root, "personal", "omp-home", "sessions", "-tmp-personal", `2026-12-23T10-00-00-000Z_${ID}`);
+		await fs.mkdir(path.join(dir, "Alpha"), { recursive: true });
+		const timestamp = "2026-12-23T11:00:00.000Z";
+		for (const [file, text] of [["Alpha.jsonl", "count the beans"], ["Alpha/Alpha.Kid.jsonl", "peel one bean"]] as const) {
+			const message = { role: "user", content: text, timestamp: Date.parse(timestamp) };
+			const lines = [{ type: "session", version: 3, id: file, timestamp, cwd: "/tmp/personal" }, { type: "message", id: "b1", parentId: null, timestamp, message }];
+			await fs.writeFile(path.join(dir, file), lines.map(line => `${JSON.stringify(line)}\n`).join(""));
+		}
+		expect(await read(`session://${ID}/Alpha`)).toContain("count the beans");
+		expect(await read(`session://${ID}/Alpha.Kid`)).toContain("peel one bean");
+		const main = await new SessionProtocolHandler().resolve(parseInternalUrl(`session://${ID}`), { cwd: "/tmp/work" });
+		expect(main.content).not.toContain("beans");
+		expect(main.notes?.join()).toContain("Alpha.Kid");
+		await expect(read(`session://${ID}/Beta`)).rejects.toThrow(/No subagent "Beta".*Alpha/);
+	});
+
+	it("takes a range of turns written with a comma or a dash", async () => {
+		await save("work", "only turn");
+		for (const turns of ["1,2", "1-2", "-1", "-2,-1"]) expect(await read(`session://${ID}?turns=${turns}`)).toContain("only turn");
+		for (const turns of ["1,2,3", "1-2-3", "x"]) await expect(read(`session://${ID}?turns=${turns}`)).rejects.toThrow("Invalid session:// turns");
+	});
+
 	it("still reports an id no profile has", async () => {
 		await expect(read(`session://${ID}?profile=personal`)).rejects.toThrow("Session not found");
 	});
