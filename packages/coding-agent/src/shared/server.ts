@@ -66,7 +66,7 @@ function localUrl(value: unknown, protocol: string): value is string {
 }
 
 function openSpec(data: Record<string, unknown>): OpenSpec {
-	const { profile, agentDir, cwd, resume, relay, gateway, tenants } = data;
+	const { profile, agentDir, cwd, resume, relay, gateway, tenants, about } = data;
 	if (
 		typeof profile !== "string" ||
 		!/^[\w.-]{1,128}$/.test(profile) ||
@@ -93,6 +93,10 @@ function openSpec(data: Record<string, unknown>): OpenSpec {
 		if (!file.startsWith(`${fs.realpathSync(path.join(agentDir, "sessions"))}/`))
 			throw new Error("Journal outside profile");
 		spec.resume = file;
+	} else if (isRecord(about)) {
+		const { id, title } = about;
+		if (typeof id !== "string" || !/^[\w-]{8,64}$/.test(id)) throw new Error("Invalid chat to be about");
+		spec.about = { id, ...(typeof title === "string" && title.trim() ? { title: title.trim().slice(0, 200) } : {}) };
 	}
 	return spec;
 }

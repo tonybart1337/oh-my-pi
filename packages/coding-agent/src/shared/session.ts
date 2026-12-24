@@ -15,6 +15,7 @@ import { SessionManager } from "../session/session-manager";
 import { createPersistedSubagentReviverFactory } from "../task/persisted-revive";
 import { cfgTaskAgentIdleTtlMs } from "../task/settings";
 import { allowedModel, followAccounts, onExcludedAccount, restoreAccounts } from "./accounts";
+import { aboutOf, SIDE_CHAT_ENTRY, sideChatModel, sideChatOptions } from "./side-chat";
 import type { OpenSpec } from "./types";
 
 interface GatewayProvider {
@@ -233,12 +234,15 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			throw new Error("Resume session belongs to a different cwd");
 		}
 		restoreAccounts(settings, manager.getEntriesView());
+		if (spec.about) manager.appendCustomEntry(SIDE_CHAT_ENTRY, { about: spec.about.id });
+		const about = aboutOf(manager.getEntriesView());
 		result = await createAgentSession({
 			cwd,
 			agentDir,
 			settings,
 			sessionManager: manager,
 			extensions: [gatewayExtension(spec.gateway, providers)],
+			...(about ? sideChatOptions(about) : undefined),
 			interactivePrompts: true,
 			backgroundLifecycle: "externalHost",
 			autoTitle: true,
@@ -266,6 +270,11 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			const selected = allowedModel(session);
 			if (!selected) throw new Error(result.modelFallbackMessage ?? "No gateway model available");
 			await session.setModelTemporary(selected);
+		}
+		if (spec.about) {
+			const model = sideChatModel(session);
+			if (model) await session.setModelTemporary(model);
+			if (spec.about.title) await session.setSessionName(`About ${spec.about.title}`, "user");
 		}
 		if (!resume) await manager.ensureOnDisk();
 		return result;

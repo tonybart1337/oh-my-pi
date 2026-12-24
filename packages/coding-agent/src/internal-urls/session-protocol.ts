@@ -8,6 +8,7 @@
  *   (accepts full id or unique prefix). Supports
  *   `?detail=brief|normal|full|user:full,call:brief|brief,user:full`, `?budget=<chars>`,
  *   and `?turns=-5|1,3` (one turn or an inclusive range).
+ * - `session://<id>/<Agent>` — one of its subagents, with the same options.
  *   A full id is also found among the other profiles' sessions; `?profile=<name>` looks there first.
  */
 import * as fs from "node:fs/promises";
@@ -29,6 +30,7 @@ import {
 import { loadSessionTranscriptReadOnly } from "../session/session-loader";
 import { sessionDirForCwd } from "../session/session-paths";
 import { FileSessionStorage } from "../session/session-storage";
+import { listSubSessionFiles } from "../session/sub-sessions";
 import {
 	renderTranscriptMessages,
 	TRANSCRIPT_KINDS,
@@ -63,6 +65,8 @@ const COMPLETE_DETAIL: TranscriptDetails = {
 };
 const MIN_BUDGET = 500;
 const LIST_CAP = 30;
+
+const agentIn = (url: InternalUrl): string => decodeURIComponent(url.pathname).replace(/^\/+|\/+$/g, "");
 
 /** One level for every kind, `kind:level` pairs, or a level the pairs override (`brief,user:full`). */
 function parseDetail(text: string): TranscriptDetailRequest {
@@ -106,9 +110,9 @@ function parseBudget(text: string): number {
 	return value;
 }
 
-/** `3` (one turn), `3,5` (inclusive); negatives count back from the last turn. */
+/** `3` (one turn), `3,5` or `3-5` (inclusive); negatives count back from the last turn. */
 function parseTurns(text: string): number | [number, number] {
-	const match = /^(-?\d+)(?:,(-?\d+))?$/.exec(text.trim());
+	const match = /^(-?\d+)(?:,(-?\d+))?$/.exec(text.trim()) ?? /^(\d+)-(\d+)$/.exec(text.trim());
 	if (!match) {
 		throw new Error(`Invalid session:// turns "${text}". Expected a turn or range like 3,5 or -3,-1.`);
 	}
@@ -204,6 +208,22 @@ async function profileOf(file: string): Promise<string | undefined> {
 	return undefined;
 }
 
+/** The subagents of the session saved at `file`, the last active first. */
+async function subagentsOf(file: string) {
+	const found = await listSubSessionFiles(file);
+	const dated = await Promise.all(
+		found.map(async agent => ({ ...agent, modified: (await fs.stat(agent.file).catch(() => undefined))?.mtime ?? new Date(0) })),
+	);
+	return dated.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+}
+
+function agentsNote(id: string, agents: Awaited<ReturnType<typeof subagentsOf>>): string | undefined {
+	if (agents.length === 0) return undefined;
+	const names = agents.slice(0, LIST_CAP).map(agent => `${agent.agentId} (${formatAge(agent.modified)})`);
+	const more = agents.length > LIST_CAP ? `, and ${agents.length - LIST_CAP} older` : "";
+	return `Subagents, by last activity: ${names.join(", ")}${more}. Read one: session://${id}/<Agent>`;
+}
+
 /** Protocol handler for past conversation transcripts (`session://`) and messages to their chats. */
 export class SessionProtocolHandler implements ProtocolHandler {
 	readonly scheme = "session";
@@ -233,6 +253,7 @@ export class SessionProtocolHandler implements ProtocolHandler {
 		}
 		const target = decodeURIComponent(url.rawHost || url.hostname).trim();
 		if (!target) throw new Error("session:// messages require a chat: session://<id>");
+		if (agentIn(url)) throw new Error(`Messages reach a chat's main agent only: session://${target}`);
 		if (!content.trim()) throw new Error("session:// messages require non-empty content.");
 		const from = registry.get(MAIN_AGENT_ID)?.session?.sessionManager.getSessionId();
 		if (!from) throw new Error("Messaging other chats is unavailable in this session.");
@@ -291,9 +312,16 @@ export class SessionProtocolHandler implements ProtocolHandler {
 			throw new Error(`Session not found: ${targetId}. List recent project sessions with session://`);
 		}
 
-		const messages = await loadSessionTranscriptReadOnly(found.path);
+		const agents = await subagentsOf(found.path);
+		const name = agentIn(url);
+		const agent = name ? agents.find(({ key, agentId }) => key === name || agentId === name) : undefined;
+		if (name && !agent) {
+			throw new Error(`No subagent "${name}" in session ${found.id}. ${agentsNote(found.id, agents) ?? "It has none."}`);
+		}
+		const file = agent?.file ?? found.path;
+		const messages = await loadSessionTranscriptReadOnly(file);
 		const title = sessionDisplayName(found);
-		const options = sessionViewOptions(url, `# ${title} (${found.id})`);
+		const options = sessionViewOptions(url, `# ${agent ? `${agent.agentId}, subagent of ` : ""}${title} (${found.id})`);
 		const reader = context?.session?.getActiveModel?.();
 		// Global detail/budget does not opt into reasoning. Only an explicit per-kind request can do so.
 		if (
@@ -309,8 +337,10 @@ export class SessionProtocolHandler implements ProtocolHandler {
 			content,
 			contentType: "text/markdown",
 			size: Buffer.byteLength(content, "utf-8"),
-			sourcePath: found.path,
-			notes: [`Session: ${found.id} (${formatAge(found.modified)})`],
+			sourcePath: file,
+			notes: [`Session: ${found.id} (${formatAge(agent?.modified ?? found.modified)})`, agent ? undefined : agentsNote(found.id, agents)].filter(
+				note => note !== undefined,
+			),
 		};
 	}
 
