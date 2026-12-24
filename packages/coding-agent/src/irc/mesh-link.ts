@@ -36,28 +36,29 @@ const WAKE_WINDOW_MS = 10 * 60_000;
  * Per-peer wake budget. Bounds how long two instances can keep waking each
  * other unattended: ping-pong between models stops at the budget instead of
  * running forever. A person typing here attends the conversations this
- * instance took part in, so those peers' budgets start over.
+ * instance took part in, so those peers' budgets start over. A peer is another
+ * instance by pid, or a chat of a shared host by session id.
  */
 export class WakeBudget {
-	readonly #wakes = new Map<number, number[]>();
+	readonly #wakes = new Map<number | string, number[]>();
 	/** When this instance last messaged each peer. */
-	readonly #sentTo = new Map<number, number>();
+	readonly #sentTo = new Map<number | string, number>();
 
-	/** Count one message from `pid`; false once its budget for the window is spent. */
-	spend(pid: number, now = Date.now()): boolean {
-		const recent = (this.#wakes.get(pid) ?? []).filter(at => now - at < WAKE_WINDOW_MS);
+	/** Count one message from `peer`; false once its budget for the window is spent. */
+	spend(peer: number | string, now = Date.now()): boolean {
+		const recent = (this.#wakes.get(peer) ?? []).filter(at => now - at < WAKE_WINDOW_MS);
 		if (recent.length >= WAKE_BUDGET) {
-			this.#wakes.set(pid, recent);
+			this.#wakes.set(peer, recent);
 			return false;
 		}
 		recent.push(now);
-		this.#wakes.set(pid, recent);
+		this.#wakes.set(peer, recent);
 		return true;
 	}
 
-	/** Record a message from this instance to `pid`. */
-	sent(pid: number, now = Date.now()): void {
-		this.#sentTo.set(pid, now);
+	/** Record a message from this instance to `peer`. */
+	sent(peer: number | string, now = Date.now()): void {
+		this.#sentTo.set(peer, now);
 	}
 
 	/**
@@ -65,9 +66,9 @@ export class WakeBudget {
 	 * within the window. A peer it never answered keeps its count.
 	 */
 	attended(now = Date.now()): void {
-		for (const [pid, at] of this.#sentTo) {
-			if (now - at < WAKE_WINDOW_MS) this.#wakes.delete(pid);
-			else this.#sentTo.delete(pid);
+		for (const [peer, at] of this.#sentTo) {
+			if (now - at < WAKE_WINDOW_MS) this.#wakes.delete(peer);
+			else this.#sentTo.delete(peer);
 		}
 	}
 }

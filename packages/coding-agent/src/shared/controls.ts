@@ -2,6 +2,8 @@ import type { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
 import { type ImageContent, resolveUsedFraction, type UsageReport } from "@oh-my-pi/pi-ai";
 import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
 import { lookup } from "../config/registry";
+import { IrcBus } from "../irc/bus";
+import { MAIN_AGENT_ID } from "../registry/agent-registry";
 import type { AgentSession } from "../session/agent-session";
 import { parseCompactArgs } from "../session/compaction/registry";
 import { formatShakeSummary } from "../session/compaction/types";
@@ -19,6 +21,7 @@ import {
 } from "../slash-commands/helpers/active-oauth-account";
 import { AUTO_THINKING, canTurnThinkingOff, parseConfiguredThinkingLevel } from "../thinking/levels";
 import { prediction } from "./prediction";
+import { wakeBudget } from "./session-messages";
 import type { OpenSpec } from "./types";
 
 // A shared host never switches the session behind an open handle.
@@ -340,6 +343,7 @@ async function prompt(session: AgentSession, { id, mode, text, images }: Record<
 		return message;
 	});
 	seen.set(id, delivery);
+	wakeBudget(session.sessionId).attended();
 	if (seen.size > 256) seen.delete(seen.keys().next().value!);
 	try {
 		return await delivery;
@@ -347,6 +351,25 @@ async function prompt(session: AgentSession, { id, mode, text, images }: Record<
 		if (seen.get(id) === delivery) seen.delete(id);
 		throw error;
 	}
+}
+
+/** Another chat's agent writes to this one's: marked as an agent's words, never as the user's. */
+async function takeMessage(session: AgentSession, { from, label, text }: Record<string, unknown>) {
+	if (
+		typeof from !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(from) || from === session.sessionId ||
+		(label !== undefined && typeof label !== "string") ||
+		typeof text !== "string" || !text.trim() || text.length > 256 * 1024
+	) fail("message_usage");
+	if (!wakeBudget(session.sessionId).spend(from)) fail("too_many_messages");
+	const receipt = await IrcBus.global().send({
+		from: `session://${from}`,
+		...(label ? { fromLabel: label } : {}),
+		to: MAIN_AGENT_ID,
+		body: text,
+		localOnly: true,
+	});
+	if (receipt.outcome === "failed") fail("message_failed");
+	return "Message delivered.";
 }
 
 async function command(session: AgentSession, name: string, args: string) {
@@ -448,6 +471,7 @@ export async function control(
 		if (request.op === "context") return { v: 1, ok: true, context: contextView(session, request) };
 		if (request.op === "limit") return { v: 1, ok: true, limit: await setLimit(session, request.tokens) };
 		if (request.op === "prompt") return { v: 1, ok: true, message: await prompt(session, request) };
+		if (request.op === "message") return { v: 1, ok: true, message: await takeMessage(session, request) };
 		if (request.op === "extension") {
 			const message = setToggle(session, request.name, request.enabled);
 			return { v: 1, ok: true, message, controls: controls(session, gate) };

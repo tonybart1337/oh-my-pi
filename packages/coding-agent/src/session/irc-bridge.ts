@@ -277,6 +277,9 @@ export class IrcBridge {
 			customType: "irc:incoming",
 			content: prompt.render(ircIncomingTemplate, {
 				from: msg.from,
+				// A chat on a shared host is addressed by its own URL, which takes no progress notes.
+				address: msg.from.startsWith("session://") ? msg.from : `agent://${msg.from}`,
+				takesProgress: !msg.from.startsWith("session://"),
 				message: envelopeBody,
 				replyTo: msg.replyTo ?? "",
 				progress: msg.progress === true,
