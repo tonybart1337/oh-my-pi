@@ -41,6 +41,11 @@ export class AgentPauseGate {
 		return this.#gate ? this.#pausedAt : undefined;
 	}
 
+	/** Whether the user paused, and not only a host holds the gate. */
+	get userPaused(): boolean {
+		return this.#userPaused;
+	}
+
 	/** Engage the user pause. Returns false when that pause (independent of host holds) already exists. */
 	pause(): boolean {
 		if (this.#userPaused) return false;

@@ -16,6 +16,7 @@ export interface HostedSession {
 	url(): Promise<string>;
 	connected(): boolean;
 	working(): boolean;
+	inputRequired(): boolean;
 	close(reason?: string): Promise<void>;
 }
 
@@ -138,6 +139,7 @@ export async function hostSession(
 		},
 		connected: () => controller.host?.relayConnected ?? false,
 		working,
+		inputRequired: () => controller.host?.inputRequired ?? false,
 		close,
 	};
 }
