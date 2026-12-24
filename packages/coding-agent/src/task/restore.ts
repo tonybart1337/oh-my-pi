@@ -45,7 +45,7 @@ import { formatTaskResultSummary } from "./result-summary";
 import { cfgTaskMaxRuntimeMs } from "./settings";
 import { buildWorkPoolOutputSchema } from "./workpool-yield";
 
-const SUBAGENT_REACTIVATION_CUSTOM_TYPE = "subagent_reactivation";
+export const SUBAGENT_REACTIVATION_CUSTOM_TYPE = "subagent_reactivation";
 
 function previousActivation(entries: readonly SessionEntry[]): { start: number; reactivated: Set<string> } | undefined {
 	let current = false;

@@ -8,9 +8,12 @@ import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../
 import { cfgEnabledModels } from "../config/model-settings";
 import { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderModelConfig } from "../extensibility/extensions/types";
+import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
 import { createAgentSession, type CreateAgentSessionResult } from "../sdk";
 import { SessionManager } from "../session/session-manager";
+import { createPersistedSubagentReviverFactory } from "../task/persisted-revive";
+import { cfgTaskAgentIdleTtlMs } from "../task/settings";
 import { allowedModel, followAccounts, onExcludedAccount, restoreAccounts } from "./accounts";
 import type { OpenSpec } from "./types";
 
@@ -241,6 +244,19 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			autoTitle: true,
 		});
 		const { session } = result;
+		// Brings back subagents an earlier host of this chat had; the lifecycle here is the chat's own.
+		AgentLifecycleManager.global().setPersistedSubagentReviverFactory(
+			createPersistedSubagentReviverFactory({
+				session,
+				authStorage: session.modelRegistry.authStorage,
+				modelRegistry: session.modelRegistry,
+				settings,
+				enableLsp: true,
+				eventBus: result.eventBus,
+				subagentEventBus: result.subagentEventBus,
+			}),
+			() => Math.trunc(Number(cfgTaskAgentIdleTtlMs.get(settings)) || 0),
+		);
 		// Edits to the profile's settings, from the browser or a terminal, reach a chat that is already open.
 		settings.startWatching();
 		session.addDisposer(() => settings.stopWatching());

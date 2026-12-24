@@ -81,7 +81,7 @@ function thinking(session: AgentSession) {
  * together with a boolean setting `<name>.enabled` (agent-desktop's `/desktop` and
  * `desktop.enabled`). Switching sets a session-only override, as `/<name> on|off` does.
  */
-function toggles(session: AgentSession) {
+export function toggles(session: AgentSession) {
 	const out: { name: string; description: string; enabled: boolean }[] = [];
 	for (const command of session.extensionRunner?.getRegisteredCommands() ?? []) {
 		const setting = lookup(`${command.name}.enabled`);
@@ -105,7 +105,7 @@ function setToggle(session: AgentSession, name: unknown, enabled: unknown) {
 function controls(session: AgentSession, gate: AgentPauseGate) {
 	const locked = mutating.has(session);
 	const working = locked || busy(session);
-	const { paused } = gate;
+	const paused = gate.userPaused;
 	const commands = Object.entries(COMMANDS).map(([name, command]) => {
 		let reason: string | undefined;
 		if (name === "pause") reason = paused ? "Agents are already paused." : undefined;

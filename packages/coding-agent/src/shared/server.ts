@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { AgentPauseGate, runWithPauseGate } from "@oh-my-pi/pi-agent-core";
-import { isRecord, type SharedSessionScope, withSharedSession } from "@oh-my-pi/pi-utils";
+import { isRecord, postmortem, type SharedSessionScope, withSharedSession } from "@oh-my-pi/pi-utils";
 import { hasLiveDebugger } from "../dap/session";
 import { hasVmContextOwnedBy } from "../eval/js/context-manager";
 import { livePythonKernelsOwnedBy } from "../eval/py/executor";
@@ -15,6 +15,7 @@ import { AUTO_THINKING } from "../thinking/levels";
 import { writeFileAtomicallySync } from "../utils/atomic-file";
 import type { HostedSession as Room } from "./hosting";
 import { control } from "./controls";
+import { continueWork, type CutOff, Handoff } from "./handoff";
 import { hostSession } from "./hosting";
 import { predictReplies, prediction } from "./prediction";
 import { openSession } from "./session";
@@ -103,6 +104,7 @@ class Root {
 	clients = 0;
 	usedShell = false;
 	closing = false;
+	handoff?: Handoff;
 	constructor(readonly spec: OpenSpec) {
 		this.scope = { ...spec, state: new Map() };
 	}
@@ -140,7 +142,7 @@ function publish(id: string): void {
 	fs.renameSync(temp, file);
 }
 
-async function open(spec: OpenSpec) {
+async function open(spec: OpenSpec, cutOff?: CutOff) {
 	if (spec.resume) {
 		for (const { root, session } of sessions.values()) {
 			if (session.sessionManager.getSessionFile() !== spec.resume) continue;
@@ -178,6 +180,8 @@ async function open(spec: OpenSpec) {
 				root.lastUsed = Date.now();
 				publish(id);
 				sessions.set(id, { root, session, room });
+				// The chat is open either way; what it was doing is in its history.
+				await continueWork(session, created, root.gate, cutOff).catch(error => session.emitNotice("error", String(error), "handoff"));
 				return { id };
 			} catch (error) {
 				try {
@@ -248,7 +252,7 @@ function captureDisplay(session: AgentSession) {
 const STOP_WAIT_MS = 15_000;
 
 async function close(id: string, live: Live, sleeping = false, stop = false) {
-	const { root, session, room } = live;
+	const { root, session } = live;
 	// The user confirmed stopping the turn: interrupt it, then close once it has unwound.
 	if (stop && !root.closing && working(live)) {
 		await session.abort({ reason: USER_INTERRUPT_LABEL });
@@ -256,6 +260,11 @@ async function close(id: string, live: Live, sleeping = false, stop = false) {
 		while (working(live) && Date.now() < until) await Bun.sleep(100);
 	}
 	if (root.closing || working(live)) throw new Error("Session busy");
+	return end(id, live, sleeping ? "session sleeping" : "session closed");
+}
+
+/** `reason` as a process exit cuts running turns off, for the next host to go on with. */
+async function end(id: string, { root, session, room }: Live, goodbye: string, reason?: postmortem.Reason) {
 	fs.rmSync(marker(id), { force: true });
 	root.closing = true;
 	let saveDisplay: (() => void) | undefined;
@@ -266,9 +275,9 @@ async function close(id: string, live: Live, sleeping = false, stop = false) {
 	}
 	try {
 		try {
-			await room.close(sleeping ? "session sleeping" : "session closed");
+			await room.close(goodbye);
 		} finally {
-			await session.dispose();
+			await session.dispose({ reason });
 		}
 		try {
 			saveDisplay?.();
@@ -281,6 +290,23 @@ async function close(id: string, live: Live, sleeping = false, stop = false) {
 		lastOccupied = Date.now();
 	}
 	return { ok: true };
+}
+
+/** One round of moving a chat to the current release: ends it here once it stands still, else says what it waits for. */
+async function handoff(id: string, live: Live, data: Record<string, unknown>) {
+	const { root, session, room } = live;
+	if (data.cancel === true) {
+		root.handoff?.cancel();
+		root.handoff = undefined;
+		return { done: false, waiting: [] };
+	}
+	root.handoff ??= new Handoff(session, root.gate, room.inputRequired);
+	const waiting = await root.handoff.waitingFor(data.now === true);
+	if (waiting.length || root.closing) return { done: false, waiting };
+	root.closing = true;
+	await root.handoff.write();
+	await end(id, live, "session sleeping", postmortem.Reason.EXIT);
+	return { done: true, waiting };
 }
 
 async function dispatch(route: string, data: Record<string, unknown>) {
@@ -299,7 +325,7 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 			})),
 		};
 	}
-	if (route === "/open") return open(openSpec(data));
+	if (route === "/open") return open(openSpec(data), isRecord(data.cutOff) ? (data.cutOff as unknown as CutOff) : undefined);
 	const id = data.id;
 	if (typeof id !== "string") throw new Error("Missing session id");
 	const live = sessions.get(id);
@@ -307,6 +333,7 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 	const { root, room, session } = live;
 	return root.run(async () => {
 		if (route === "/close") return close(id, live, false, data.stop === true);
+		if (route === "/handoff") return handoff(id, live, data);
 		root.clients++;
 		try {
 			if (route === "/attach") {
