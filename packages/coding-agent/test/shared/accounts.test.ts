@@ -6,10 +6,12 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { cfgDisabledProviders } from "../../src/config/model-settings";
 import { Settings } from "../../src/config/settings";
+import { AgentRegistry } from "../../src/registry/agent-registry";
 import type { AgentSession } from "../../src/session/agent-session";
+import type { AgentKindModelChange, AgentSessionHandle } from "../../src/session/agent-session-handle";
 import type { SessionEntry } from "../../src/session/session-entries";
 import { createSettingsAwareStreamFn } from "../../src/session/settings-stream-fn";
-import { leaveExcludedAccount, restoreAccounts } from "../../src/shared/accounts";
+import { followAccounts, leaveExcludedAccount, restoreAccounts } from "../../src/shared/accounts";
 import { control } from "../../src/shared/controls";
 import type { OpenSpec } from "../../src/shared/types";
 import { createSubagentSettings } from "../../src/task/executor";
@@ -141,6 +143,50 @@ describe("the accounts a chat may use", () => {
 		endTurn();
 		await leaveExcludedAccount(session as unknown as AgentSession);
 		expect(session.model.provider).toBe("agentgw-main");
+	});
+
+	it("move its agents while they run, and late ones as they appear, asking each once", async () => {
+		const { session, exclude, startTurn } = await chat(
+			"modelRoles:\n  default: agentgw-main/claude-opus-5-6\n",
+			on("main", opus),
+		);
+		startTurn();
+		const registry = new AgentRegistry();
+		const asked: string[][] = [];
+		const agent = (id: string, model: Model, refuses = false) => {
+			const handle = {
+				model,
+				async applyAgentModelChange({ patterns }: AgentKindModelChange) {
+					asked.push([id, ...patterns]);
+					if (refuses) throw new Error("held to its exact model");
+					handle.model = MODELS.find(m => `${m.provider}/${m.id}` === patterns[0])!;
+				},
+			};
+			const attached = handle as unknown as AgentSessionHandle;
+			registry.register({ id, displayName: id, kind: "sub", session: attached, status: "running" });
+			return handle;
+		};
+		const stop = followAccounts(session as unknown as AgentSession, registry);
+		const haikuOnSly = agent("haiku", on("sly", haiku));
+		const elsewhere = agent("elsewhere", on("main", haiku));
+		const held = agent("held", on("sly", opus), true);
+		await exclude(["sly"]);
+		expect(haikuOnSly.model).toMatchObject({ provider: "agentgw-main", id: haiku.id });
+		expect(elsewhere.model.provider).toBe("agentgw-main");
+		expect(held.model.provider).toBe("agentgw-sly");
+		expect(asked.map(([id]) => id)).toEqual(["haiku", "held"]);
+
+		registry.setActivity("held", "reading");
+		expect(asked).toHaveLength(2);
+		expect(agent("late", on("sly", opus)).model.provider).toBe("agentgw-main");
+
+		// No other account has the model: the chat's default one.
+		const sol = agent("sol", on("codex", { ...opus, id: "sol" }));
+		await exclude(["codex"]);
+		expect(sol.model).toMatchObject({ provider: "agentgw-main", id: opus.id });
+		stop();
+		await exclude(["main"]);
+		expect(elsewhere.model.provider).toBe("agentgw-main");
 	});
 
 	it("refuse to leave a chat without any, and names it does not know", async () => {

@@ -5,12 +5,13 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../config/model-discovery";
-import { cfgDisabledProviders, cfgEnabledModels } from "../config/model-settings";
+import { cfgEnabledModels } from "../config/model-settings";
 import { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderModelConfig } from "../extensibility/extensions/types";
+import { AgentRegistry } from "../registry/agent-registry";
 import { createAgentSession, type CreateAgentSessionResult } from "../sdk";
 import { SessionManager } from "../session/session-manager";
-import { allowedModel, leaveExcludedAccount, onExcludedAccount, restoreAccounts } from "./accounts";
+import { allowedModel, followAccounts, onExcludedAccount, restoreAccounts } from "./accounts";
 import type { OpenSpec } from "./types";
 
 interface GatewayProvider {
@@ -56,7 +57,8 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 			(credential && provider.credential !== credential) ||
 			route.origin !== origin ||
 			!provider.basePath.startsWith("/t/") ||
-			decodeURIComponent(route.pathname.split("/")[2]) !== (snapshot ? profile : `${profile}:${provider.credential}`) ||
+			decodeURIComponent(route.pathname.split("/")[2]) !==
+				(snapshot ? profile : `${profile}:${provider.credential}`) ||
 			!["anthropic-messages", "openai-responses", "openai-completions"].includes(provider.api) ||
 			!provider.models.length ||
 			provider.models.some(model => !model.id)
@@ -111,7 +113,9 @@ function gatewayUsage(origin: string, provider: GatewayProvider): UsageProvider 
 				{
 					...ctx,
 					fetch: (input, init) => {
-						const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+						const url = new URL(
+							typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+						);
 						const allowed =
 							provider.catalog === "anthropic"
 								? url.origin === "https://api.anthropic.com" && url.pathname === "/api/oauth/usage"
@@ -137,7 +141,6 @@ function gatewayUsage(origin: string, provider: GatewayProvider): UsageProvider 
 }
 
 function gatewayExtension(origin: string, providers: ReadonlyMap<string, GatewayProvider>): ExtensionFactory {
-
 	// A factory, not bound instances: SDK children rebind it to their own API.
 	return omp => {
 		for (const provider of providers.values()) {
@@ -167,13 +170,15 @@ function gatewayExtension(origin: string, providers: ReadonlyMap<string, Gateway
 						contextWindow,
 						// The gateway's provider ids match no catalog rule, so the bundled row names the larger window.
 						maxContextWindow: known && resolveMaxContextWindow(known),
-						maxTokens: model.maxTokens ?? known?.maxTokens ?? Math.min(contextWindow, discoveryDefaultMaxTokens(api)),
+						maxTokens:
+							model.maxTokens ?? known?.maxTokens ?? Math.min(contextWindow, discoveryDefaultMaxTokens(api)),
 					};
 				}),
 			});
 		}
 		omp.on("before_agent_start", (_event, ctx) => {
-			if (!ctx.model || !providers.has(ctx.model.provider)) throw new Error("Choose a gateway model for this session");
+			if (!ctx.model || !providers.has(ctx.model.provider))
+				throw new Error("Choose a gateway model for this session");
 			const available = ctx.modelRegistry.getAvailable();
 			const search = new Map<string, Model>();
 			for (const model of available) {
@@ -211,7 +216,10 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		Settings.init({ cwd, agentDir, overrides: { "startup.quiet": true } }),
 		discoverProviders(spec),
 	]);
-	cfgEnabledModels.override(settings, Array.from(providers.keys(), id => `${id}/**`));
+	cfgEnabledModels.override(
+		settings,
+		Array.from(providers.keys(), id => `${id}/**`),
+	);
 	settings.overrideModelRoles({ web: "web/hosted" });
 	const manager = resume
 		? await SessionManager.open(resume, path.dirname(resume), undefined, { initialCwd: cwd, throwIfMissing: true })
@@ -236,12 +244,7 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		// Edits to the profile's settings, from the browser or a terminal, reach a chat that is already open.
 		settings.startWatching();
 		session.addDisposer(() => settings.stopWatching());
-		const stopFollowing = cfgDisabledProviders.listen(settings, () => {
-			leaveExcludedAccount(session).catch(error =>
-				logger.warn("Cannot leave an excluded account", { error: String(error) }),
-			);
-		});
-		session.addDisposer(stopFollowing);
+		session.addDisposer(followAccounts(session, AgentRegistry.global()));
 		// Saved selectors use exact lookup and can bypass enabledModels and disabledProviders on resumes.
 		if (!session.model || !providers.has(session.model.provider) || onExcludedAccount(session)) {
 			const selected = allowedModel(session);
