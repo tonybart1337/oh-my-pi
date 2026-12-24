@@ -1,7 +1,6 @@
 /**
- * Protocol handler for `session://` URLs: read-only access to past conversations
- * (sessions) stored on disk, rendered with the same concise transcript view as
- * `history://`.
+ * Protocol handler for `session://` URLs: past conversations (sessions) stored on disk, rendered
+ * with the same concise transcript view as `history://`. Writing to one messages its main agent.
  *
  * URL forms:
  * - `session://` — recent sessions for the caller's cwd (id, title, updated, turns).
@@ -14,9 +13,13 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { prompt } from "@oh-my-pi/pi-utils";
 import { getAgentDir, getBaseConfigRoot, getSessionsDir } from "@oh-my-pi/pi-utils/dirs";
 import { readerIncludesThinking } from "@oh-my-pi/snapcompact";
+import { agentMesh } from "../irc/mesh";
+import { executeSend, isSessionIrcEnabled } from "../irc/messaging";
 import sessionPromptDoc from "../prompts/internal-urls/session.md" with { type: "text" };
+import { MAIN_AGENT_ID } from "../registry/agent-registry";
 import {
 	listAllSessionsForPicker,
 	listSessionsForPicker,
@@ -37,13 +40,18 @@ import {
 	type TranscriptViewOptions,
 	withoutThinkingDetail,
 } from "../session/transcript-view";
+import { messageSharedSession } from "../shared/session-messages";
+import { cfgTaskCrossInstance } from "../task/settings";
 import type {
 	InternalResource,
 	InternalUrl,
+	InternalWriteResult,
 	ProtocolHandler,
 	ResolveContext,
+	SchemeHost,
 	SchemeSpec,
 	UrlCompletion,
+	WriteContext,
 } from "./types";
 
 const COMPLETE_DETAIL: TranscriptDetails = {
@@ -188,17 +196,62 @@ async function findInProfiles(id: string, profile: string | null): Promise<Sessi
 	return undefined;
 }
 
-/** Read-only protocol handler for past conversation transcripts (`session://`). */
+/** The profile whose sessions directory holds `file`. */
+async function profileOf(file: string): Promise<string | undefined> {
+	for (const [name, dir] of await profileAgentDirs()) {
+		if (file.startsWith(getSessionsDir(dir) + path.sep)) return name;
+	}
+	return undefined;
+}
+
+/** Protocol handler for past conversation transcripts (`session://`) and messages to their chats. */
 export class SessionProtocolHandler implements ProtocolHandler {
 	readonly scheme = "session";
 	readonly spec: SchemeSpec = {
 		backing: "virtual",
 		selectors: "lines",
 		immutable: false,
+		write: { via: "handler", payload: "verbatim", scope: "coordination", tier: () => "read" },
 	};
 
-	promptDoc(): string {
-		return sessionPromptDoc.trim();
+	promptDoc(host: SchemeHost): string {
+		return prompt
+			.render(sessionPromptDoc, { messaging: host.crossInstanceAgents === true && host.agentMessaging !== false })
+			.trim();
+	}
+
+	/** Messages the chat: over the agent mesh when an omp instance has it open, else through its shared host. */
+	async write(url: InternalUrl, content: string, context?: WriteContext): Promise<InternalWriteResult> {
+		const session = context?.session;
+		const registry = session?.agentRegistry;
+		const senderId = session?.getAgentId?.();
+		if (
+			!session || !registry || !senderId || session.enableIrc === false ||
+			!isSessionIrcEnabled(session) || !cfgTaskCrossInstance.get(session.settings)
+		) {
+			throw new Error("Messaging other chats is unavailable in this session.");
+		}
+		const target = decodeURIComponent(url.rawHost || url.hostname).trim();
+		if (!target) throw new Error("session:// messages require a chat: session://<id>");
+		if (!content.trim()) throw new Error("session:// messages require non-empty content.");
+		const from = registry.get(MAIN_AGENT_ID)?.session?.sessionManager.getSessionId();
+		if (!from) throw new Error("Messaging other chats is unavailable in this session.");
+		if (target === from) throw new Error("That is this chat.");
+		const peer = agentMesh()?.peers({ allProjects: true }).find(peer => peer.sessionId === target);
+		if (peer) {
+			const sent = await executeSend({ registry, senderId }, { to: String(peer.pid), message: content, remote: true });
+			const text = sent.content.find(item => item.type === "text")?.text ?? "Message delivery failed.";
+			return { content: [{ type: "text", text }], details: { message: sent.details }, isError: sent.isError };
+		}
+		const found = await findInProfiles(target, url.searchParams.get("profile"));
+		if (!found) throw new Error(`Session not found: ${target}. Messages need its full id.`);
+		const profile = await profileOf(found.path);
+		if (!profile) throw new Error(`Session ${target} belongs to no known profile.`);
+		// A title only: an untitled chat goes by its first prompt, which would read as part of the message.
+		const title = (await findInProfiles(from, null))?.title;
+		const label = senderId === MAIN_AGENT_ID ? title : `${title ?? from}/${senderId}`;
+		await messageSharedSession({ profile, id: found.id }, { id: from, label }, content, context?.signal);
+		return { content: [{ type: "text", text: `Delivered to session://${found.id}. Its reply, if any, arrives here as a message.` }] };
 	}
 
 	async resolve(url: InternalUrl, context?: ResolveContext): Promise<InternalResource> {
