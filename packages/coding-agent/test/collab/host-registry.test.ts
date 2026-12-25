@@ -610,6 +610,17 @@ describe("collab host registry lifecycle (#6099)", () => {
 		}
 	});
 
+	it("tells a paused run, which its own work will resume, from one that ended", async () => {
+		const { ctx } = makeHostContext();
+		await start(ctx);
+		expect((await listed())[0]!.awaitingWork).toBe(false);
+		Object.defineProperty(ctx.session, "wakeSources", {
+			value: { jobs: ["bg_1"], agents: [], queued: false },
+			configurable: true,
+		});
+		expect((await listed())[0]).toMatchObject({ busy: false, awaitingWork: true });
+	});
+
 	it("suspends mirroring and discovery while another session is active and resumes when the switch rolls back", async () => {
 		const { ctx, state } = makeHostContext();
 		await start(ctx);
