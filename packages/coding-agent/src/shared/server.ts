@@ -17,6 +17,7 @@ import type { HostedSession as Room } from "./hosting";
 import { control } from "./controls";
 import { continueWork, type CutOff, Handoff } from "./handoff";
 import { hostSession } from "./hosting";
+import { modesOf } from "./modes";
 import { predictReplies, prediction } from "./prediction";
 import { openSession } from "./session";
 import type { OpenSpec } from "./types";
@@ -186,6 +187,7 @@ async function open(spec: OpenSpec, cutOff?: CutOff) {
 				sessions.set(id, { root, session, room });
 				// The chat is open either way; what it was doing is in its history.
 				await continueWork(session, created, root.gate, cutOff).catch(error => session.emitNotice("error", String(error), "handoff"));
+				modesOf(session)?.goOn();
 				return { id };
 			} catch (error) {
 				try {

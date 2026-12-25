@@ -31,6 +31,15 @@ export interface RpcLoopState {
 	condition?: LoopConditionConfig;
 }
 
+/** What a loop needs to go on in another process. */
+export interface RpcLoopSaved {
+	/** Kept while paused, when the loop itself waits for a prompt. */
+	prompt?: string;
+	limit?: LoopLimitRuntime;
+	condition?: LoopConditionConfig;
+	paused: boolean;
+}
+
 /** The session surface a loop drives: idle checks, compaction and the transcript it belongs to. */
 export type RpcLoopSession = Pick<
 	AgentSession,
@@ -80,6 +89,7 @@ export class RpcLoopController {
 	#enabled = false;
 	#paused = false;
 	#prompt: string | undefined;
+	#lastPrompt: string | undefined;
 	#limit: LoopLimitRuntime | undefined;
 	#condition: LoopConditionConfig | undefined;
 	/** Transcript the loop belongs to; another transcript ends the loop. */
@@ -114,6 +124,27 @@ export class RpcLoopController {
 			...(this.#limit ? { limit: this.#limit } : {}),
 			...(this.#condition ? { condition: this.#condition } : {}),
 		};
+	}
+
+	get saved(): RpcLoopSaved | undefined {
+		if (!this.#enabled) return undefined;
+		return { prompt: this.#lastPrompt, limit: this.#limit, condition: this.#condition, paused: this.#paused };
+	}
+
+	/** Takes over a saved loop: `running` as it was, else paused. */
+	restore(saved: RpcLoopSaved, running: boolean): void {
+		this.#enabled = true;
+		this.#limit = saved.limit;
+		this.#condition = saved.condition;
+		this.#sessionId = this.#session.sessionManager.getSessionId();
+		this.#lastPrompt = saved.prompt;
+		this.#paused = saved.paused || !running || saved.prompt === undefined;
+		this.#prompt = this.#paused ? undefined : saved.prompt;
+	}
+
+	/** The restored loop's yield happened in the process before. */
+	iterationDue(): void {
+		this.#scheduleIteration();
 	}
 
 	/** True while an iteration will start a turn: settle reports treat the session as busy. */
@@ -270,6 +301,7 @@ export class RpcLoopController {
 
 	#setPrompt(prompt: string): void {
 		this.#prompt = prompt;
+		this.#lastPrompt = prompt;
 		this.#paused = false;
 		this.#sessionId = this.#session.sessionManager.getSessionId();
 		this.#invalidate();
@@ -289,6 +321,7 @@ export class RpcLoopController {
 		this.#enabled = false;
 		this.#paused = false;
 		this.#prompt = undefined;
+		this.#lastPrompt = undefined;
 		this.#limit = undefined;
 		this.#condition = undefined;
 		this.#sessionId = undefined;
