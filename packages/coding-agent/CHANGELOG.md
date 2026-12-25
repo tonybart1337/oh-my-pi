@@ -8,6 +8,7 @@
 - Added a shared headless host for trusted local sessions with independent terminal views, per-session pause, automatic wake on send and rolling upgrades. Idle conversations can sleep after five minutes even when left open.
 - Writing to `session://<id>` messages that chat's main agent, in any folder or profile, waking it when it sleeps; the message is marked as another agent's and the reply comes back the same way
 - `session://<id>/<Agent>` reads one of a chat's subagents, and reads of a chat name the ones it has; `?turns=3-5` works like `?turns=3,5`
+- Collab host listings report `awaitingWork`: the turn ended, but a background job or subagent will resume the session
 - Shared terminals now use OMP's interactive welcome, composer, status bar, formatted messages and tool cards.
 - Dedicated profile runtimes reject sessions from other profiles. Kubernetes hosts use the profile's gateway bindings and private relay.
 - Added provider-scoped model-ID glob keys in retry fallback chains, with ordinary latest-family and effort selectors as fallback targets

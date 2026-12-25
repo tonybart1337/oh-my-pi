@@ -101,6 +101,12 @@ export interface CollabHostSnapshot {
 	 * work continues. `null` when the host does not report it (older omp).
 	 */
 	runningSubagents: number | null;
+	/**
+	 * The session's own background work (a job, a child agent, a queued result) will
+	 * resume it without user input, so a `busy: false` host has only paused. Absent
+	 * when the host does not report it (older omp).
+	 */
+	awaitingWork?: boolean;
 	/** Highest access the registry will hand out for this host. */
 	access: CollabAccess;
 }
@@ -236,6 +242,7 @@ const SnapshotShape = type({
 	"busy?": "boolean | null",
 	// Added after `busy`, under the same unversioned-optional rule.
 	"runningSubagents?": "number.integer >= 0 | null",
+	"awaitingWork?": "boolean",
 	access: Access,
 });
 

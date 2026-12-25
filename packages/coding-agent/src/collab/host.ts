@@ -907,6 +907,7 @@ export class CollabHost {
 			// Async subagents keep working after the spawning turn ends; same
 			// count as the footer's running-subagents badge.
 			runningSubagents: getRunningSubagentBadgeAgentIds(AgentRegistry.global()).length,
+			awaitingWork: this.#ctx.session.wakeSources !== undefined,
 			access: this.#access,
 		};
 	}
