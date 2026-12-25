@@ -20,6 +20,7 @@ import {
 	usageReportIdentity,
 } from "../slash-commands/helpers/active-oauth-account";
 import { AUTO_THINKING, canTurnThinkingOff, parseConfiguredThinkingLevel } from "../thinking/levels";
+import { ModeError, modesOf, type SendPrompt } from "./modes";
 import { prediction } from "./prediction";
 import { wakeBudget } from "./session-messages";
 import type { OpenSpec } from "./types";
@@ -127,6 +128,7 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		...(standIn ? { standIn } : {}),
 		thinking: thinking(session),
 		extensions: toggles(session),
+		modes: modesOf(session)?.view,
 		accounts: accounts(session),
 		...(working ? {} : { prediction: prediction(session) }),
 	};
@@ -286,7 +288,7 @@ async function setModel(session: AgentSession, provider: unknown, id: unknown) {
 }
 
 // Acknowledge admission, not turn completion. Browser text is never interpreted as an extension command.
-async function deliver(session: AgentSession, text: string, queue: boolean, images?: ImageContent[]) {
+async function deliver(session: AgentSession, text: string, queue: boolean, images?: ImageContent[], reached?: () => void) {
 	const working = busy(session);
 	const admitted = Promise.withResolvers<void>();
 	let queued = false;
@@ -297,6 +299,7 @@ async function deliver(session: AgentSession, text: string, queue: boolean, imag
 		throwOnDrop: true,
 		onPromptQueued: () => { queued = true; },
 		onPromptAdmitted: admitted.resolve,
+		onPromptReachedAgent: reached,
 	});
 	try {
 		await Promise.race([admitted.promise, turn]);
@@ -307,18 +310,58 @@ async function deliver(session: AgentSession, text: string, queue: boolean, imag
 	return queue ? "Message queued for after the current turn." : "Message queued to steer the current turn.";
 }
 
-async function prompt(session: AgentSession, { id, mode, text, images }: Record<string, unknown>) {
-	if (
-		typeof id !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(id) || (mode !== "steer" && mode !== "queue") ||
-		typeof text !== "string" || text.length > 256 * 1024 || !Array.isArray(images) || (!text.trim() && !images.length)
-	) fail("prompt_usage");
-	const attached = images.map((image: unknown): ImageContent => {
+function imagesOf(images: unknown[]): ImageContent[] {
+	return images.map(image => {
 		const { mimeType, data } = (image ?? {}) as Record<string, unknown>;
 		if (typeof mimeType !== "string" || !Object.hasOwn(IMAGE_TYPES, mimeType) || typeof data !== "string" || !data) {
 			fail("prompt_usage");
 		}
 		return { type: "image", mimeType, data };
 	});
+}
+
+/** Starts, pauses, resumes or stops one of the chat's modes; see `modes.ts`. */
+async function changeMode(session: AgentSession, request: Record<string, unknown>): Promise<string> {
+	const modes = modesOf(session);
+	if (!modes) fail("modes_unavailable");
+	const { mode, action, text, images = [], budget, limit, replace } = request;
+	if (mode !== "goal" && mode !== "loop" && mode !== "plan" && mode !== "precise") fail("mode_usage");
+	if (!Array.isArray(images) || (limit !== undefined && typeof limit !== "string") || (budget !== undefined && !Number.isSafeInteger(budget))) fail("mode_usage");
+	const attached = imagesOf(images);
+	const send: SendPrompt = (words, reached) => {
+		wakeBudget(session.sessionId).attended();
+		return deliver(session, words, false, attached.length ? attached : undefined, reached);
+	};
+	switch (action) {
+		case "start":
+			if (mode === "plan" || mode === "precise") {
+				await modes.set(mode, replace === true);
+				return typeof text === "string" && text.trim() ? send(text) : "On.";
+			}
+			if (typeof text !== "string" || !text.trim() || text.length > 256 * 1024) fail("prompt_usage");
+			return mode === "goal"
+				? modes.startGoal(text, budget as number | undefined, replace === true, send)
+				: modes.startLoop(limit, text, send);
+		case "pause":
+			await modes.pause(mode);
+			return "Paused.";
+		case "resume":
+			await modes.resume(mode, budget as number | undefined, send);
+			return "Resumed.";
+		case "stop":
+			await modes.stop(mode);
+			return "Stopped.";
+		default:
+			fail("mode_usage");
+	}
+}
+
+async function prompt(session: AgentSession, { id, mode, text, images }: Record<string, unknown>) {
+	if (
+		typeof id !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(id) || (mode !== "steer" && mode !== "queue") ||
+		typeof text !== "string" || text.length > 256 * 1024 || !Array.isArray(images) || (!text.trim() && !images.length)
+	) fail("prompt_usage");
+	const attached = imagesOf(images);
 	let seen = deliveries.get(session);
 	if (!seen) {
 		seen = new Map();
@@ -471,6 +514,10 @@ export async function control(
 		if (request.op === "context") return { v: 1, ok: true, context: contextView(session, request) };
 		if (request.op === "limit") return { v: 1, ok: true, limit: await setLimit(session, request.tokens) };
 		if (request.op === "prompt") return { v: 1, ok: true, message: await prompt(session, request) };
+		if (request.op === "mode") {
+			const message = await changeMode(session, request);
+			return { v: 1, ok: true, message, controls: controls(session, gate) };
+		}
 		if (request.op === "message") return { v: 1, ok: true, message: await takeMessage(session, request) };
 		if (request.op === "extension") {
 			const message = setToggle(session, request.name, request.enabled);
@@ -485,6 +532,9 @@ export async function control(
 		const message = await mutate(session, gate, request);
 		return { v: 1, ok: true, message, controls: controls(session, gate) };
 	} catch (error) {
-		return { v: 1, ok: false, error: error instanceof ControlError ? error.message : "native_operation_failed" };
+		if (error instanceof ControlError || error instanceof ModeError) return { v: 1, ok: false, error: error.message };
+		// The mode controllers' own refusals are written for the user.
+		if (request.op === "mode" && error instanceof Error) return { v: 1, ok: false, error: "mode_failed", detail: error.message };
+		return { v: 1, ok: false, error: "native_operation_failed" };
 	}
 }

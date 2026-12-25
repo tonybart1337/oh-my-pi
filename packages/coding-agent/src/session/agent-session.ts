@@ -1526,6 +1526,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#planModeState: PlanModeState | undefined;
 	#vibeModeState: VibeModeState | undefined;
 	#preciseModeState: PreciseModeState | undefined;
+	/** A person stops the agent: called before the abort, so nothing that starts turns by itself goes on. */
+	onUserInterrupt: (() => void) | undefined;
 	#goalModeState: GoalModeState | undefined;
 	#goalRuntime: GoalRuntime;
 	readonly #advisors: SessionAdvisors;
@@ -15385,6 +15387,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}): Promise<void> {
 		while (this.#projectMoveInput) await this.#projectMoveInput.promise;
 		const userInterrupt = isInterruptReason(options?.reason);
+		if (userInterrupt && !options?.deliverQueuedMessages) this.onUserInterrupt?.();
 		this.#pendingAbortErrorId = userInterrupt ? AIError.create(AIError.Flag.UserInterrupt) : undefined;
 		// Latch only when the interrupt stops something; an idle Esc would otherwise fold
 		// every later background completion for the rest of the session. A paused run counts:

@@ -2492,9 +2492,14 @@ export class SessionTools {
 		if (!head) return undefined;
 		// Held drift a fold may now absorb (a forced event since, a cold cache) folds before this
 		// request's model call: it declares the live roster itself, so there is nothing to tell.
-		if (this.#headDrift && this.#headFoldAllowed(false)) return undefined;
-		const declared = new Set(head.activeToolNames);
+		// Except that a tool the transcript still calls removed is back.
 		const liveTools = this.#host.agent.state.tools;
+		const withdrawn = this.#withdrawnToolNames();
+		if (this.#headDrift && this.#headFoldAllowed(false)) {
+			const back = liveTools.map(tool => tool.name).filter(name => withdrawn.has(name));
+			return back.length > 0 ? this.#rosterNotice({ ...NO_ROSTER_DIFFERENCE, restored: back }) : undefined;
+		}
+		const declared = new Set(head.activeToolNames);
 		const live = liveTools.map(tool => tool.name);
 		const liveSet = new Set(live);
 		const added = live.filter(name => !declared.has(name));
@@ -2511,32 +2516,49 @@ export class SessionTools {
 			...head.activeToolNames.filter(name => !liveSet.has(name)),
 			...advertised.added.filter(name => !liveSet.has(name) && !declared.has(name)),
 		];
+		const changedSet = new Set(changed);
+		const restored = [...new Set([...advertised.removed, ...advertised.changed, ...withdrawn])].filter(
+			name => declared.has(name) && liveSet.has(name) && !changedSet.has(name),
+		);
 		if (
+			restored.length === 0 &&
 			samePromptBlocks(added, advertised.added) &&
 			samePromptBlocks(removed, advertised.removed) &&
 			samePromptBlocks(changed, advertised.changed)
 		) {
 			return undefined;
 		}
-		const changedSet = new Set(changed);
-		const restored = [...advertised.removed, ...advertised.changed].filter(
-			(name, index, names) =>
-				names.indexOf(name) === index && declared.has(name) && liveSet.has(name) && !changedSet.has(name),
-		);
 		this.#rosterAdvertised = { added, removed, changed };
 		if (added.length === 0 && removed.length === 0 && changed.length === 0 && restored.length === 0) {
 			return undefined;
 		}
+		return this.#rosterNotice({ added, removed, changed, ...(restored.length > 0 ? { restored } : {}) });
+	}
+
+	/** Tools the notices in the transcript last called removed: a fold that declares one again does not take that back. */
+	#withdrawnToolNames(): Set<string> {
+		const withdrawn = new Set<string>();
+		for (const message of this.#host.agent.state.messages) {
+			if (message.role !== "custom" || message.customType !== TOOL_ROSTER_NOTICE_MESSAGE_TYPE) continue;
+			const { added, removed, restored = [] } = message.details as ToolRosterNoticeDetails;
+			for (const name of [...added, ...restored]) withdrawn.delete(name);
+			for (const name of removed) withdrawn.add(name);
+		}
+		return withdrawn;
+	}
+
+	#rosterNotice(details: ToolRosterNoticeDetails): CustomMessage<ToolRosterNoticeDetails> {
+		const list = (names: readonly string[] | undefined) => (names?.length ? names.join(", ") : undefined);
 		return {
 			role: "custom",
 			customType: TOOL_ROSTER_NOTICE_MESSAGE_TYPE,
 			content: prompt.render(toolRosterNoticePrompt, {
-				added: added.length > 0 ? added.join(", ") : undefined,
-				removed: removed.length > 0 ? removed.join(", ") : undefined,
-				changed: changed.length > 0 ? changed.join(", ") : undefined,
-				restored: restored.length > 0 ? restored.join(", ") : undefined,
+				added: list(details.added),
+				removed: list(details.removed),
+				changed: list(details.changed),
+				restored: list(details.restored),
 			}),
-			details: { added, removed, changed, ...(restored.length > 0 ? { restored } : {}) },
+			details,
 			attribution: "agent",
 			display: false,
 			timestamp: Date.now(),

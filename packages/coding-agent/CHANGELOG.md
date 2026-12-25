@@ -8,6 +8,7 @@
 - Added a shared headless host for trusted local sessions with independent terminal views, per-session pause, automatic wake on send and rolling upgrades. Idle conversations can sleep after five minutes even when left open.
 - Writing to `session://<id>` messages that chat's main agent, in any folder or profile, waking it when it sleeps; the message is marked as another agent's and the reply comes back the same way
 - `session://<id>/<Agent>` reads one of a chat's subagents, and reads of a chat name the ones it has; `?turns=3-5` works like `?turns=3,5`
+- Clients of the shared host can start, pause, resume and stop goals, loops, plan mode and precise mode; a running goal or loop goes on after a rolling upgrade and waits, paused, after any other restart
 - Collab host listings report `awaitingWork`: the turn ended, but a background job or subagent will resume the session
 - Shared terminals now use OMP's interactive welcome, composer, status bar, formatted messages and tool cards.
 - Dedicated profile runtimes reject sessions from other profiles. Kubernetes hosts use the profile's gateway bindings and private relay.
@@ -25,6 +26,7 @@
 ### Fixed
 
 - Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
+- A tool turned off and on again (such as `goal` for a second goal) is announced as available again when the prompt was re-rendered in between; the model kept believing it was gone
 - The `/pause` sheet closes when the pause gate is released from outside it (an extension or a browser controlling the host), instead of staying open over running agents
 
 ## [19.8.14] - 2026-12-24

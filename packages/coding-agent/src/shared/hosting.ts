@@ -8,6 +8,9 @@ import { initializeExtensions } from "../modes/runtime-init";
 import { AgentRegistry } from "../registry/agent-registry";
 import type { CreateAgentSessionResult } from "../sdk";
 import type { AgentSession } from "../session/agent-session";
+import { carriedWork } from "./handoff";
+import { attachModes, modesOf } from "./modes";
+import { aboutOf } from "./side-chat";
 import type { OpenSpec } from "./types";
 
 export interface HostedSession {
@@ -75,6 +78,9 @@ function guestUi(session: AgentSession, controller: CollabController, onDialog: 
 	return ui;
 }
 
+/** More of a plan than this is read in its file. */
+const PLAN_CHARS = 32_000;
+
 export async function hostSession(
 	session: AgentSession,
 	spec: OpenSpec,
@@ -89,6 +95,7 @@ export async function hostSession(
 		eventBus: created.eventBus,
 		subagentEventBus: created.subagentEventBus,
 		showStatus: message => session.emitNotice("info", message, "collab"),
+		turnPending: () => modesOf(session)?.turnPending ?? false,
 	}, policy);
 	const registry = AgentRegistry.global();
 	const close = (reason = "session closed") => controller.shutdown(reason);
@@ -101,6 +108,16 @@ export async function hostSession(
 		const dialog = Promise.withResolvers<void>();
 		const uiContext = guestUi(session, controller, dialog.resolve);
 		created.setToolUIContext(uiContext, true);
+		if (!aboutOf(session.sessionManager.getEntriesView())) {
+			await attachModes(
+				session,
+				async ({ options, planFilePath }, signal) => {
+					const plan = await Bun.file(planFilePath).text();
+					return uiContext.select(`Approve this plan?\n\n${plan.slice(0, PLAN_CHARS)}`, options, { signal, approval: true });
+				},
+				carriedWork(session.sessionManager.getEntriesView()) !== undefined,
+			);
+		}
 		const sent = () => { sends--; };
 		const startup = initializeExtensions(session, {
 			mode: "rpc",
@@ -120,7 +137,7 @@ export async function hostSession(
 	}
 	const working = (): boolean => {
 		const jobs = session.asyncJobManager;
-		return starting || sends > 0 || session.isRunActive || session.isBusyForSnapshot || session.isAborting ||
+		return starting || sends > 0 || !!modesOf(session)?.turnPending || session.isRunActive || session.isBusyForSnapshot || session.isAborting ||
 			session.isSessionTransitioning || session.queuedMessageCount > 0 || session.hasPendingWake ||
 			!!controller.host?.inputRequired || !!jobs?.hasPendingDeliveries() || !!jobs?.getRunningJobs().length ||
 			registry.list().some(ref => ref.kind !== "main" && ref.status === "running");

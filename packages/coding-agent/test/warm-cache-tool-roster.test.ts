@@ -784,6 +784,23 @@ describe("tool roster changes against a warm prompt cache", () => {
 		expect(requestText(harness, 2)).toContain("Available again as declared, superseding an earlier notice: bash.");
 	});
 
+	it("tells the model a removed tool is back when a fold declared it again", async () => {
+		const harness = fixture();
+		await roster(harness);
+		await harness.session.prompt("first");
+		await roster(harness, READ);
+		await harness.session.prompt("second");
+
+		await roster(harness);
+		await harness.session.forceHeadFold();
+		await harness.session.prompt("third");
+		await harness.session.prompt("fourth");
+
+		expect(harness.wireTools[2]).toEqual(BOTH);
+		expect(notices(harness).at(-1)).toMatchObject({ details: { removed: [], restored: ["bash"] } });
+		expect(notices(harness)).toHaveLength(2);
+	});
+
 	it("leaves a head replaceable when the model call that captured it never went out", async () => {
 		const harness = await firstTurn();
 		let gated = false;

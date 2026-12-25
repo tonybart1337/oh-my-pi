@@ -8,6 +8,8 @@ import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../
 import { cfgEnabledModels } from "../config/model-settings";
 import { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderModelConfig } from "../extensibility/extensions/types";
+import { cfgGoalContinuationModes } from "../goals/settings";
+import { RPC_GOAL_CONTINUATION_MODE } from "../modes/rpc/rpc-goal";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
 import { createAgentSession, type CreateAgentSessionResult } from "../sdk";
@@ -225,6 +227,8 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		Array.from(providers.keys(), id => `${id}/**`),
 	);
 	settings.overrideModelRoles({ web: "web/hosted" });
+	// Goals go on by themselves here, as in a terminal; see `modes.ts`.
+	cfgGoalContinuationModes.override(settings, ["interactive", RPC_GOAL_CONTINUATION_MODE]);
 	const manager = resume
 		? await SessionManager.open(resume, path.dirname(resume), undefined, { initialCwd: cwd, throwIfMissing: true })
 		: SessionManager.create(cwd, await SessionManager.getDefaultSessionDirAsync(cwd, agentDir));

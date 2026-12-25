@@ -301,7 +301,10 @@ export class CollabRelayUnavailableError extends Error {
 export type CollabHostContext = Pick<
 	InteractiveModeContext,
 	"session" | "sessionManager" | "settings" | "eventBus" | "subagentEventBus" | "showStatus" | "collabHost" | "collabGuest"
-> & Partial<Pick<InteractiveModeContext, "statusLine" | "updatePendingMessagesDisplay">> & { pauseGate?: AgentPauseGate };
+> & Partial<Pick<InteractiveModeContext, "statusLine" | "updatePendingMessagesDisplay">> & { pauseGate?: AgentPauseGate } & {
+	/** The chat starts its next turn by itself: a goal goes on, a loop repeats. */
+	turnPending?(): boolean;
+};
 
 export class CollabHost {
 	#ctx: CollabHostContext;
@@ -907,7 +910,7 @@ export class CollabHost {
 			// Async subagents keep working after the spawning turn ends; same
 			// count as the footer's running-subagents badge.
 			runningSubagents: getRunningSubagentBadgeAgentIds(AgentRegistry.global()).length,
-			awaitingWork: this.#ctx.session.wakeSources !== undefined,
+			awaitingWork: this.#ctx.session.wakeSources !== undefined || this.#ctx.turnPending?.() === true,
 			access: this.#access,
 		};
 	}
