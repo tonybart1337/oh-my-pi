@@ -137,8 +137,15 @@ async function removeCloneSession(cloneFile: string): Promise<void> {
 	]);
 }
 
+/** The session a tangent forks from. A host without Tern's cards leaves `dispatchTangent` out. */
+export type TanContext = Pick<
+	InteractiveModeContext,
+	"session" | "sessionManager" | "settings" | "mcpManager" | "eventBus" | "subagentEventBus" | "showStatus" | "showError"
+> &
+	Partial<Pick<InteractiveModeContext, "dispatchTangent">>;
+
 export class TanCommandController {
-	constructor(private readonly ctx: InteractiveModeContext) {}
+	constructor(private readonly ctx: TanContext) {}
 
 	/** Dispatch `work` to a background clone of this session; resolves `false` when nothing was dispatched. */
 	async start(work: string, images?: ImageContent[]): Promise<boolean> {
@@ -230,7 +237,7 @@ export class TanCommandController {
 		const naming = generateTanName(session, trimmedWork);
 		// Tern draws the card now, its name pending; the job keeps the dispatch's clock.
 		const startTime = Date.now();
-		using card = this.ctx.dispatchTangent(trimmedWork, startTime);
+		using card = this.ctx.dispatchTangent?.(trimmedWork, startTime);
 
 		await this.ctx.sessionManager.ensureOnDisk();
 		await this.ctx.sessionManager.flush();
@@ -504,7 +511,7 @@ export class TanCommandController {
 				},
 				{ ownerId, agentId: cloneId, request: trimmedWork, startTime },
 			);
-			card.start(cloneId);
+			card?.start(cloneId);
 		} catch (error) {
 			if (cloneFile) await removeCloneSession(cloneFile);
 			this.ctx.showError(error instanceof Error ? error.message : String(error));

@@ -320,11 +320,23 @@ function imagesOf(images: unknown[]): ImageContent[] {
 	});
 }
 
-/** Starts, pauses, resumes or stops one of the chat's modes; see `modes.ts`. */
+/** Starts, pauses, resumes or stops one of the chat's modes, or work for the background or later; see `modes.ts`. */
 async function changeMode(session: AgentSession, request: Record<string, unknown>): Promise<string> {
 	const modes = modesOf(session);
 	if (!modes) fail("modes_unavailable");
-	const { mode, action, text, images = [], budget, limit, replace } = request;
+	const { mode, action, text, images = [], budget, limit, replace, when, scheduled } = request;
+	if (mode === "later" && action === "stop") {
+		if (!modes.forget(Number(scheduled))) throw new ModeError("mode_gone");
+		return "Cancelled.";
+	}
+	if (mode === "background" || mode === "later") {
+		if (action !== "start" || !Array.isArray(images)) fail("mode_usage");
+		if (typeof text !== "string" || !text.trim() || text.length > 256 * 1024) fail("prompt_usage");
+		if (mode === "background") return modes.background(text, images.length ? imagesOf(images) : undefined);
+		if (images.length || (typeof when !== "string" && !Number.isSafeInteger(when))) fail("mode_usage");
+		await modes.later(text, when as string | number);
+		return "Scheduled.";
+	}
 	if (mode !== "goal" && mode !== "loop" && mode !== "plan" && mode !== "precise") fail("mode_usage");
 	if (!Array.isArray(images) || (limit !== undefined && typeof limit !== "string") || (budget !== undefined && !Number.isSafeInteger(budget))) fail("mode_usage");
 	const attached = imagesOf(images);

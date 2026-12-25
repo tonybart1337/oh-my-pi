@@ -1,18 +1,24 @@
 /**
- * Goal, loop, plan and precise mode of a hosted chat, driven by its clients. The goal, loop and plan
+ * Goal, loop, plan and precise mode of a hosted chat, work it does in the background or later, driven by its clients. The goal, loop and plan
  * controllers are the RPC host's; this adds what that host does around them: the prompts that start a
  * mode, a person's Stop, and picking a mode up again when another process opens the chat.
  */
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { cfgGoalEnabled } from "../goals/settings";
+import { TanCommandController } from "../modes/controllers/tan-command-controller";
 import { parseLoopArgs } from "../modes/loop-limit";
 import { RpcGoalController } from "../modes/rpc/rpc-goal";
 import { RpcLoopController, type RpcLoopSaved } from "../modes/rpc/rpc-loop";
 import { RpcPlanController } from "../modes/rpc/rpc-plan";
 import { cfgPlanEnabled } from "../plan-mode/settings";
+import type { CreateAgentSessionResult } from "../sdk";
 import type { AgentSession } from "../session/agent-session";
+import { resolveScheduleWhen } from "../session/scheduled-prompts";
 
 const LOOP_ENTRY = "shared-loop";
+/** How long `reset` waits for the provider to say when. */
+const RESET_LOOKUP_MS = 8_000;
 
 /** Sends a mode's first prompt as the user's message; `reached` runs once the agent has it. */
 export type SendPrompt = (text: string, reached?: () => void) => Promise<string>;
@@ -23,14 +29,17 @@ export class ModeError extends Error {}
 
 export class SessionModes {
 	readonly #session: AgentSession;
+	readonly #created: CreateAgentSessionResult;
 	readonly #goal: RpcGoalController;
 	readonly #loop: RpcLoopController;
 	readonly #plan: RpcPlanController;
 	/** As journaled by the process before; the plan controller journals leaving plan mode as it starts. */
 	readonly #journaled: { mode: string; modeData?: Record<string, unknown> };
 
-	constructor(session: AgentSession, approve: ConstructorParameters<typeof RpcPlanController>[1]) {
+	constructor(created: CreateAgentSessionResult, approve: ConstructorParameters<typeof RpcPlanController>[1]) {
+		const { session } = created;
 		this.#session = session;
+		this.#created = created;
 		this.#journaled = session.sessionManager.buildSessionContext();
 		this.#loop = new RpcLoopController(session, {
 			onUpdate: loop => {
@@ -73,8 +82,10 @@ export class SessionModes {
 		if (entry?.type === "custom" && isRecord(entry.data)) this.#loop.restore(entry.data as unknown as RpcLoopSaved, moved);
 	}
 
-	/** After a move, once the interrupted turn is back: the next one is due if there was none. */
+	/** Once the chat is open and an interrupted turn is back: the next one is due if there was none. */
 	goOn(): void {
+		// Sends at once what came due while the chat slept; the app wakes it for that.
+		this.#session.scheduledPrompts.start();
 		if (this.#session.isStreaming || this.#session.isRunActive) return;
 		this.#loop.iterationDue();
 		this.#goal.continuationUnblocked();
@@ -95,7 +106,10 @@ export class SessionModes {
 				loop: true,
 				plan: cfgPlanEnabled.get(session.settings),
 				precise: true,
+				background: session.asyncJobManager !== undefined,
+				later: true,
 			},
+			scheduled: session.scheduledPrompts.prompts.map(({ id, text, dueAt }) => ({ id, text, dueAt })),
 			plan: session.getPlanModeState()?.enabled === true,
 			precise: session.getPreciseModeState()?.enabled === true,
 			...(goal && goal.status !== "dropped" && {
@@ -221,6 +235,40 @@ export class SessionModes {
 		}
 	}
 
+	/** Hands `work` to a background copy of the chat, as `/tan` does; this one goes on with its own. */
+	async background(work: string, images: ImageContent[] | undefined): Promise<string> {
+		const session = this.#session;
+		let refusal = "It could not be started in the background.";
+		let status = "";
+		const started = await new TanCommandController({
+			session,
+			sessionManager: session.sessionManager,
+			settings: session.settings,
+			mcpManager: this.#created.mcpManager,
+			eventBus: this.#created.eventBus,
+			subagentEventBus: this.#created.subagentEventBus,
+			showStatus: message => { status = message; },
+			showError: message => { refusal = message; },
+		}).start(work, images);
+		if (!started) throw new Error(refusal);
+		return status;
+	}
+
+	/** @param when as after `/schedule` (`2h`, `14:05`, `reset`), or the time itself in epoch ms */
+	async later(text: string, when: string | number): Promise<void> {
+		const session = this.#session;
+		const due = typeof when === "number" ? { dueAt: when } : await resolveScheduleWhen(when, Date.now(), () =>
+			session.resolveRateLimitResetAt(AbortSignal.timeout(RESET_LOOKUP_MS)),
+		);
+		if ("message" in due) throw new Error(due.message);
+		session.scheduledPrompts.add(text, due.dueAt);
+	}
+
+	/** False when it was sent already. */
+	forget(id: number): boolean {
+		return this.#session.scheduledPrompts.cancel(id);
+	}
+
 	dispose(): void {
 		this.#session.onUserInterrupt = undefined;
 		this.#loop.dispose();
@@ -233,11 +281,12 @@ const attached = new WeakMap<AgentSession, SessionModes>();
 export const modesOf = (session: AgentSession): SessionModes | undefined => attached.get(session);
 
 export async function attachModes(
-	session: AgentSession,
+	created: CreateAgentSessionResult,
 	approve: ConstructorParameters<typeof RpcPlanController>[1],
 	moved: boolean,
 ): Promise<void> {
-	const modes = new SessionModes(session, approve);
+	const { session } = created;
+	const modes = new SessionModes(created, approve);
 	attached.set(session, modes);
 	session.addDisposer(() => modes.dispose());
 	await modes.restore(moved).catch(error => logger.warn("Could not restore the chat's modes", { error: String(error) }));
