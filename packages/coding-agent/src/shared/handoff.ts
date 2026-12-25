@@ -96,7 +96,11 @@ async function longWork(session: AgentSession, inputRequired: boolean): Promise<
 	// Started with `nohup`, a process outlives this one, and the agent finds it again.
 	const outliving = new Set(heldShellProcesses(session.sessionId).flatMap(process => (process.detached ? [process.pid] : [])));
 	for (const job of session.asyncJobManager?.getRunningJobs() ?? []) {
-		if (job.type === "task") continue;
+		if (job.type === "task") {
+			// A `/tan` copy reports to the user when its run ends, not through `yield`: a restore cannot finish it.
+			if (job.request !== undefined) found.push(`${job.agentId ?? job.id}: works in the background`);
+			continue;
+		}
 		const pids = job.process?.pids() ?? [];
 		if (!pids.length || !pids.every(pid => outliving.has(pid))) found.push(job.label);
 	}
@@ -182,6 +186,8 @@ export class Handoff {
 		clearTimeout(this.#abandoned);
 		const { session, gate } = this;
 		const { agent, sessionManager } = session;
+		// What comes due from here on is the next host's to send.
+		session.scheduledPrompts.stop();
 		const taken = agent.withdrawUndeliveredQueuedMessages();
 		const carried: Carried = {
 			paused: gate.userPaused,

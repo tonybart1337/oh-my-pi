@@ -110,7 +110,7 @@ export async function hostSession(
 		created.setToolUIContext(uiContext, true);
 		if (!aboutOf(session.sessionManager.getEntriesView())) {
 			await attachModes(
-				session,
+				created,
 				async ({ options, planFilePath }, signal) => {
 					const plan = await Bun.file(planFilePath).text();
 					return uiContext.select(`Approve this plan?\n\n${plan.slice(0, PLAN_CHARS)}`, options, { signal, approval: true });
