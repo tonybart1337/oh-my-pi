@@ -12,7 +12,6 @@ import { buildSessionContextView } from "../session/context-view";
 import type { ContextViewCategory } from "../session/context-view-model";
 import { modelContextLimit, setModelCompactionPoint } from "../session/model-compaction-threshold";
 import { accounts, excludeAccounts, leaveExcludedAccount } from "./accounts";
-import { standInCredential } from "../session/served-credential";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "../session/usage-display";
 import {
 	formatActiveAccountLabel,
@@ -115,7 +114,6 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		return { name, ...command, available: !reason, reason };
 	});
 	const { model } = session;
-	const standIn = standInCredential(session.sessionManager, model);
 	return {
 		available: true,
 		busy: working,
@@ -125,7 +123,6 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		models: session.modelRegistry.getAvailable().map(({ provider, id, name }) => ({ provider, id, name })),
 		commands,
 		...(model ? { model: { provider: model.provider, id: model.id } } : {}),
-		...(standIn ? { standIn } : {}),
 		thinking: thinking(session),
 		extensions: toggles(session),
 		modes: modesOf(session)?.view,
