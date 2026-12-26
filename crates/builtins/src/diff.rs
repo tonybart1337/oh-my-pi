@@ -8,7 +8,7 @@ use std::{
 	borrow::Cow,
 	collections::BTreeSet,
 	ffi::{OsStr, OsString},
-	io::{Read, Write},
+	io::{self, BufRead, BufReader, Read, Write},
 	ops::Range,
 	path::{Path, PathBuf},
 	time::SystemTime,
@@ -118,6 +118,13 @@ pub(crate) struct Diff {
 	file2: OsString,
 }
 
+/// Files past this are compared block by block before anything is loaded.
+const STREAM_ABOVE: u64 = 1 << 20;
+const COMPARE_BLOCK: usize = 256 * 1024;
+/// Largest input compared line by line, which holds it and an index of its
+/// lines in the memory of the process every shell shares.
+const MAX_TEXT: u64 = 128 << 20;
+
 /// Selected output style. Real diff emits normal format unless a unified or
 /// context option is given.
 #[derive(Clone, Copy)]
@@ -142,6 +149,17 @@ struct Options<'a> {
 	labels:              &'a [OsString],
 	excludes:            &'a [glob::Pattern],
 	time_zone:           &'a TimeZone,
+}
+
+impl Options<'_> {
+	/// Files whose bytes differ may still count as identical.
+	const fn ignores_some(&self) -> bool {
+		self.ignore_case
+			|| self.ignore_all_space
+			|| self.ignore_space_change
+			|| self.ignore_blank_lines
+			|| self.strip_trailing_cr
+	}
 }
 
 /// A classified operand and its resolved filesystem path.
@@ -278,10 +296,23 @@ fn diff_main(file_a: &OsStr, file_b: &OsStr, opts: Options<'_>, host: &mut Host)
 	let differed = if let (Operand::Dir(res_a), Operand::Dir(res_b)) = (&op_a, &op_b) {
 		diff_dirs(&name_a, res_a, &name_b, res_b, opts, host, &mut out)
 	} else {
-		read_operand(&op_a, &name_a, host).and_then(|(bytes_a, mtime_a)| {
-			let (bytes_b, mtime_b) = read_operand(&op_b, &name_b, host)?;
-			diff_pair(&name_a, &bytes_a, mtime_a, &name_b, &bytes_b, mtime_b, opts, None, &mut out)
-		})
+		let path = |op: &Operand| match op {
+			Operand::File(path) => Some(path.clone()),
+			_ => None,
+		};
+		let known = if matches!(op_a, Operand::Stdin) || matches!(op_b, Operand::Stdin) {
+			Ok(None)
+		} else {
+			compare_large(&name_a, path(&op_a).as_deref(), &name_b, path(&op_b).as_deref(), opts, host, &mut out)
+		};
+		match known {
+			Ok(Some(differed)) => Ok(differed),
+			Err(message) => Err(message),
+			Ok(None) => read_operand(&op_a, &name_a, host).and_then(|(bytes_a, mtime_a)| {
+				let (bytes_b, mtime_b) = read_operand(&op_b, &name_b, host)?;
+				diff_pair(&name_a, &bytes_a, mtime_a, &name_b, &bytes_b, mtime_b, opts, None, &mut out)
+			}),
+		}
 	};
 	// Output before a failure still lands, ahead of the error message.
 	let flushed = out.flush().map_err(|e| strip_errno(&e));
@@ -323,23 +354,132 @@ fn read_operand(
 ) -> Result<(Vec<u8>, Option<SystemTime>), String> {
 	match op {
 		Operand::Stdin => {
-			let mut buf = Vec::new();
-			host.stdin
-				.read_to_end(&mut buf)
-				.map_err(|err| format!("-: {}", strip_errno(&err)))?;
-			Ok((buf, None))
+			Ok((load(&mut host.stdin, name)?, None))
 		},
 		Operand::File(resolved) => {
 			let fs = host.fs();
-			let bytes = fs
-				.read(resolved)
-				.map_err(|err| format!("{}: {}", name.display(), strip_errno(&err)))?;
+			let bytes = load_file(name, resolved, host)?;
 			let mtime = fs.metadata(resolved).ok().and_then(|meta| meta.modified().ok());
 			Ok((bytes, mtime))
 		},
 		Operand::Dir(_) => unreachable!("directories are handled by diff_dirs"),
 		Operand::Absent => Ok((Vec::new(), Some(SystemTime::UNIX_EPOCH))),
 	}
+}
+
+/// Reads one input whole, up to [`MAX_TEXT`].
+fn load(reader: &mut impl Read, name: &Path) -> Result<Vec<u8>, String> {
+	let mut bytes = Vec::new();
+	reader
+		.take(MAX_TEXT + 1)
+		.read_to_end(&mut bytes)
+		.map_err(|err| format!("{}: {}", name.display(), strip_errno(&err)))?;
+	if bytes.len() as u64 > MAX_TEXT {
+		return Err(format!(
+			"{}: over {} MiB, too large to compare line by line here; -q compares files of any size, and \
+			 the system's own diff can be run by its full path",
+			name.display(),
+			MAX_TEXT >> 20
+		));
+	}
+	Ok(bytes)
+}
+
+fn load_file(name: &Path, resolved: &Path, host: &Host) -> Result<Vec<u8>, String> {
+	let mut file = host
+		.fs()
+		.open(resolved)
+		.map_err(|err| format!("{}: {}", name.display(), strip_errno(&err)))?;
+	load(&mut file, name)
+}
+
+/// Settles a pair with a large file without loading it, and reports the
+/// outcome: whether the files differ, or `None` when that takes their lines.
+/// An absent file (`-N`) counts as empty.
+fn compare_large(
+	name_a: &Path,
+	file_a: Option<&Path>,
+	name_b: &Path,
+	file_b: Option<&Path>,
+	opts: Options<'_>,
+	host: &Host,
+	out: &mut impl Write,
+) -> Result<Option<bool>, String> {
+	let failed = |name: &Path, err: io::Error| format!("{}: {}", name.display(), strip_errno(&err));
+	let mut lens = [0; 2];
+	for (len, (name, file)) in lens.iter_mut().zip([(name_a, file_a), (name_b, file_b)]) {
+		if let Some(file) = file {
+			let meta = host.fs().metadata(file).map_err(|err| failed(name, err))?;
+			// A pipe can be read only once, and only its reader learns its size.
+			if !meta.is_file() {
+				return Ok(None);
+			}
+			*len = meta.len();
+		}
+	}
+	if lens.iter().all(|&len| len <= STREAM_ABOVE) {
+		return Ok(None);
+	}
+	let open = |name: &Path, file: Option<&Path>| -> Result<BufReader<Box<dyn Read>>, String> {
+		let reader: Box<dyn Read> = match file {
+			Some(file) => Box::new(host.fs().open(file).map_err(|err| failed(name, err))?),
+			None => Box::new(io::empty()),
+		};
+		Ok(BufReader::with_capacity(COMPARE_BLOCK, reader))
+	};
+	let (mut reader_a, mut reader_b) = (open(name_a, file_a)?, open(name_b, file_b)?);
+	let mut binary = None;
+	let same = loop {
+		if host.is_cancelled() {
+			return Err("interrupted".to_string());
+		}
+		let block_a = reader_a.fill_buf().map_err(|err| failed(name_a, err))?;
+		let block_b = reader_b.fill_buf().map_err(|err| failed(name_b, err))?;
+		let binary = *binary.get_or_insert_with(|| is_binary(block_a) || is_binary(block_b));
+		let count = block_a.len().min(block_b.len());
+		if count == 0 {
+			break block_a.len() == block_b.len();
+		}
+		// Neither length is zero, as procfs reports for files with content.
+		let lens_tell = lens[0] != lens[1] && lens[0] > 0 && lens[1] > 0;
+		if block_a[..count] != block_b[..count] || (binary && lens_tell) {
+			break false;
+		}
+		reader_a.consume(count);
+		reader_b.consume(count);
+	};
+	if same {
+		report_identical(name_a, name_b, opts, out)?;
+		return Ok(Some(false));
+	}
+	let binary = binary == Some(true);
+	if !binary && (!opts.brief || opts.ignores_some()) {
+		return Ok(None);
+	}
+	report_differ(name_a, name_b, binary, opts, out)?;
+	Ok(Some(true))
+}
+
+/// `-s`: says that a pair is identical.
+fn report_identical(name_a: &Path, name_b: &Path, opts: Options<'_>, out: &mut impl Write) -> Result<(), String> {
+	if !opts.report_identical {
+		return Ok(());
+	}
+	let (label_a, label_b) = (display_label(opts.labels.first(), name_a), display_label(opts.labels.get(1), name_b));
+	wline(out, format_args!("Files {label_a} and {label_b} are identical"))
+}
+
+/// Says that a pair differs, without showing how.
+fn report_differ(
+	name_a: &Path,
+	name_b: &Path,
+	binary: bool,
+	opts: Options<'_>,
+	out: &mut impl Write,
+) -> Result<(), String> {
+	let (label_a, label_b) = (display_label(opts.labels.first(), name_a), display_label(opts.labels.get(1), name_b));
+	let files = if binary && !opts.brief { "Binary files" } else { "Files" };
+	wline(out, format_args!("{files} {label_a} and {label_b} differ"))
 }
 
 /// One input split into lines without terminators, remembering whether the
@@ -497,20 +637,12 @@ fn diff_pair(
 	prefix: Option<&str>,
 	out: &mut impl Write,
 ) -> Result<bool, String> {
-	let label_a = display_label(opts.labels.first(), name_a);
-	let label_b = display_label(opts.labels.get(1), name_b);
 	if bytes_a == bytes_b {
-		if opts.report_identical {
-			wline(out, format_args!("Files {label_a} and {label_b} are identical"))?;
-		}
+		report_identical(name_a, name_b, opts, out)?;
 		return Ok(false);
 	}
 	if is_binary(bytes_a) || is_binary(bytes_b) {
-		if opts.brief {
-			wline(out, format_args!("Files {label_a} and {label_b} differ"))?;
-		} else {
-			wline(out, format_args!("Binary files {label_a} and {label_b} differ"))?;
-		}
+		report_differ(name_a, name_b, true, opts, out)?;
 		return Ok(true);
 	}
 	let text_a = String::from_utf8_lossy(bytes_a);
@@ -525,13 +657,11 @@ fn diff_pair(
 	// Bytes differed, but every change is ignorable (-w/-b/-i/-B/CR): the
 	// files count as identical, exit 0.
 	if !ops.iter().zip(&suppressed).any(|(op, &sup)| op.kind != LineChange::Equal && !sup) {
-		if opts.report_identical {
-			wline(out, format_args!("Files {label_a} and {label_b} are identical"))?;
-		}
+		report_identical(name_a, name_b, opts, out)?;
 		return Ok(false);
 	}
 	if opts.brief {
-		wline(out, format_args!("Files {label_a} and {label_b} differ"))?;
+		report_differ(name_a, name_b, false, opts, out)?;
 		return Ok(true);
 	}
 	if let Some(line) = prefix {
@@ -881,14 +1011,14 @@ fn diff_dirs(
 				differed = true;
 			},
 			(Some(ma), Some(mb)) => {
-				let bytes_a = host
-					.fs()
-					.read(&child_res_a)
-					.map_err(|err| format!("{}: {}", child_name_a.display(), strip_errno(&err)))?;
-				let bytes_b = host
-					.fs()
-					.read(&child_res_b)
-					.map_err(|err| format!("{}: {}", child_name_b.display(), strip_errno(&err)))?;
+				if let Some(known) =
+					compare_large(&child_name_a, Some(&child_res_a), &child_name_b, Some(&child_res_b), opts, host, out)?
+				{
+					differed |= known;
+					continue;
+				}
+				let bytes_a = load_file(&child_name_a, &child_res_a, host)?;
+				let bytes_b = load_file(&child_name_b, &child_res_b, host)?;
 				let prefix = pair_prefix(&child_name_a, &child_name_b, opts);
 				differed |= diff_pair(
 					&child_name_a,
@@ -910,10 +1040,12 @@ fn diff_dirs(
 					} else {
 						(&child_name_b, &child_res_b)
 					};
-					let bytes = host
-						.fs()
-						.read(present_res)
-						.map_err(|err| format!("{}: {}", present_name.display(), strip_errno(&err)))?;
+					let (file_a, file_b) = if in_a { (Some(present_res.as_path()), None) } else { (None, Some(present_res.as_path())) };
+					if let Some(known) = compare_large(&child_name_a, file_a, &child_name_b, file_b, opts, host, out)? {
+						differed |= known;
+						continue;
+					}
+					let bytes = load_file(present_name, present_res, host)?;
 					let prefix = pair_prefix(&child_name_a, &child_name_b, opts);
 					let present_mtime = meta.modified().ok();
 					let epoch = Some(SystemTime::UNIX_EPOCH);
@@ -967,12 +1099,18 @@ fn child_display(dir: &Path, name: &OsStr) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-	use std::{ffi::OsString, fs, path::Path, time::Duration};
+	use std::{
+		ffi::OsString,
+		fs,
+		io::{Seek as _, SeekFrom, Write as _},
+		path::Path,
+		time::Duration,
+	};
 
 	use chrono::TimeZone as _;
 	use clap::Parser as _;
 
-	use super::{Diff, Format, Options, diff_pair};
+	use super::{Diff, Format, MAX_TEXT, Options, diff_pair};
 	use crate::host::{Host, Utility, run_caught, run_util};
 
 	fn run_in(cwd: &Path, stdin: &str, args: &[&str]) -> (i32, String, String) {
@@ -990,6 +1128,66 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		write_pair(dir.path(), "one\ntwo\n", "one\ntwo\n");
 		assert_eq!(run_in(dir.path(), "", &["a.txt", "b.txt"]), (0, String::new(), String::new()));
+	}
+
+	// Defends: `diff -rq` over two copies of a game loaded both 20 GB files into
+	// the shared process and took the machine down.
+	#[test]
+	fn files_too_large_to_load_are_compared_block_by_block() {
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path();
+		for side in ["a", "b"] {
+			fs::create_dir(root.join(side)).unwrap();
+			// Sparse, so it takes neither disk nor the time to write it.
+			for name in ["same.bin", "last-byte.bin", "longer.bin"] {
+				fs::File::create(root.join(side).join(name)).unwrap().set_len(MAX_TEXT + 5000).unwrap();
+			}
+		}
+		let end = fs::OpenOptions::new().write(true).open(root.join("b/last-byte.bin")).unwrap();
+		end.set_len(MAX_TEXT + 4999).unwrap();
+		(&end).seek(SeekFrom::End(0)).unwrap();
+		(&end).write_all(b"x").unwrap();
+		fs::OpenOptions::new().write(true).open(root.join("b/longer.bin")).unwrap().set_len(MAX_TEXT + 6000).unwrap();
+		assert_eq!(
+			run_in(root, "", &["-rqs", "a", "b"]),
+			(
+				1,
+				"Files a/last-byte.bin and b/last-byte.bin differ\nFiles a/longer.bin and b/longer.bin differ\nFiles \
+				 a/same.bin and b/same.bin are identical\n"
+					.to_string(),
+				String::new()
+			)
+		);
+		assert_eq!(
+			run_in(root, "", &["-N", "a/same.bin", "gone"]),
+			(1, "Binary files a/same.bin and gone differ\n".to_string(), String::new())
+		);
+	}
+
+	#[test]
+	fn large_text_is_compared_by_line_up_to_the_limit() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut text = "a line of text\n".repeat(100_000);
+		fs::write(dir.path().join("a.txt"), &text).unwrap();
+		text.push_str("one more\n");
+		fs::write(dir.path().join("b.txt"), &text).unwrap();
+		assert_eq!(
+			run_in(dir.path(), "", &["a.txt", "b.txt"]),
+			(1, "100000a100001\n> one more\n".to_string(), String::new())
+		);
+		assert_eq!(
+			run_in(dir.path(), "", &["-qw", "a.txt", "b.txt"]),
+			(1, "Files a.txt and b.txt differ\n".to_string(), String::new())
+		);
+		fs::write(dir.path().join("b.txt"), text.replace("a line", "a  line").replace("one more\n", "")).unwrap();
+		assert_eq!(run_in(dir.path(), "", &["-qw", "a.txt", "b.txt"]), (0, String::new(), String::new()));
+
+		let huge = "a line of text\n".repeat(MAX_TEXT as usize / 15 + 1);
+		fs::write(dir.path().join("a.txt"), &huge).unwrap();
+		let (code, out, err) = run_in(dir.path(), "", &["a.txt", "b.txt"]);
+		assert_eq!((code, out.as_str()), (2, ""));
+		assert!(err.contains("a.txt: over 128 MiB"), "got: {err}");
+		assert_eq!(run_in(dir.path(), "", &["-q", "a.txt", "b.txt"]).0, 1);
 	}
 
 	// Defends: real diff emits *normal* format by default; unified output
