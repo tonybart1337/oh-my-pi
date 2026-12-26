@@ -457,7 +457,7 @@ import type {
 } from "./agent-session-types";
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
 import { writeArtifact } from "./artifacts";
-import { startedByClock } from "./by-clock";
+import { promptBegins, startedByClock } from "./by-clock";
 import { type PowerAssertionHandle, startPowerAssertion } from "./power-assertion-backend";
 import { renderAttachmentSourceNotice, renderAudioAttachmentSourceNotice } from "./attachment-source-notice";
 import { imageAttachmentSource, tagImageAttachmentSource } from "../utils/image-source";
@@ -11586,6 +11586,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const claimEpoch = this.#inFlightEpoch;
 		this.#clientPromptInFlightCount++;
 		const followUps = this.#createPromptFollowUps(options?.followUps);
+		// One that finds a turn at work waits behind it and says nothing of it.
+		const promptEnds =
+			this.isStreaming || options?.synthetic || options?.attribution === "agent"
+				? undefined
+				: promptBegins(this.sessionManager, !!options?.byClock, Date.now());
 		try {
 			this.#rejectQueuedExtensionCommands(options?.followUps);
 			if (followUps) await this.#preparePromptFollowUps(followUps);
@@ -11606,6 +11611,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (followUps?.held) this.#reportDroppedPrompt(text, options, followUps);
 			throw error;
 		} finally {
+			promptEnds?.();
 			if (claimEpoch === this.#inFlightEpoch) {
 				this.#clientPromptInFlightCount = Math.max(0, this.#clientPromptInFlightCount - 1);
 				// Dropped after the settle wake inside #endInFlight (this
@@ -12484,6 +12490,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				});
 			}
 			const attribution = "attribution" in message ? message.attribution : undefined;
+			// Nobody is there to have said anything beside it.
+			const byClock = message.role === "user" && !!message.byClock;
 			for (const payload of result?.messages ?? []) {
 				const normalized = normalizeCustomMessagePayload(payload);
 				const explicitAttribution =
@@ -12498,9 +12506,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						content: normalized.content,
 						display: normalized.display,
 						details: normalized.details,
-						attribution: explicitAttribution
-							? normalized.attribution
-							: (attribution ?? (message.role === "user" ? "user" : "agent")),
+						attribution: byClock
+							? "agent"
+							: explicitAttribution
+								? normalized.attribution
+								: (attribution ?? (message.role === "user" ? "user" : "agent")),
 						timestamp: Date.now(),
 					}),
 				);

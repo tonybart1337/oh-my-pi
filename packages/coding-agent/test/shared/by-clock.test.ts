@@ -15,7 +15,8 @@ import { continueWork, Handoff } from "../../src/shared/handoff";
 import { wakeBudget } from "../../src/shared/session-messages";
 import type { OpenSpec } from "../../src/shared/types";
 import { EventBus } from "../../src/utils/event-bus";
-import { createTestSession, disposeTestSessions } from "../helpers/t-agent-session-7";
+import { startedByClock } from "../../src/session/by-clock";
+import { createExtensionSession, createTestSession, disposeTestSessions } from "../helpers/t-agent-session-7";
 
 afterEach(disposeTestSessions);
 
@@ -163,4 +164,76 @@ it("keeps the mark and the author of messages that wait while the chat moves", a
 		["from an agent", false, "agent"],
 		["mine", false, "user"],
 	]);
+});
+
+it("is by a clock before its message is journaled, and while an extension adds one of its own", async () => {
+	const seen: [string, boolean][] = [];
+	const { session, sessionManager } = await createExtensionSession(
+		pi => {
+			pi.on("before_agent_start", (event, ctx) => {
+				seen.push([event.prompt, startedByClock(ctx.sessionManager as SessionManager)]);
+				return { message: { customType: "note", content: "by the way", display: false, attribution: "user" } };
+			});
+			pi.on("turn_start", (_event, ctx) => {
+				seen.push(["turn", startedByClock(ctx.sessionManager as SessionManager)]);
+			});
+		},
+		{ responses: [answer("a"), answer("b"), answer("c")] },
+	);
+	await session.prompt("nightly", { byClock: "job-1" });
+	// The last word in the journal is still the job's.
+	await session.prompt("mine");
+	await session.prompt("nightly again", { byClock: "job-2" });
+	expect(seen).toEqual([
+		["nightly", true],
+		["turn", true],
+		["mine", false],
+		["turn", false],
+		["nightly again", true],
+		["turn", true],
+	]);
+	expect(startedByClock(sessionManager)).toBe(true);
+});
+
+it("is the user's again once they write in the middle of a job's turn, not when a job waits behind theirs", async () => {
+	const first = held();
+	const second = held();
+	const { session, sessionManager } = createTestSession({ responses: [first.response, second.response, answer("c")] });
+	const running = session.prompt("nightly", { byClock: "job-1" });
+	await first.reached;
+	expect(startedByClock(sessionManager)).toBe(true);
+	expect((await send(session, "11112222-3333", "I am here")).ok).toBe(true);
+	first.letGo();
+	await second.reached;
+	while (said(sessionManager.getEntries()).length < 2) await eventLoop.yield();
+	expect(startedByClock(sessionManager)).toBe(false);
+	expect((await send(session, "job-33334444", "nightly again")).ok).toBe(true);
+	expect(startedByClock(sessionManager)).toBe(false);
+	second.letGo();
+	await running;
+	await settled(session);
+	expect(startedByClock(sessionManager)).toBe(true);
+});
+
+it("forgets a job's prompt that failed or was stopped before it began", async () => {
+	for (const end of ["error", "abort"]) {
+		const gate = Promise.withResolvers<void>();
+		const reached = Promise.withResolvers<void>();
+		const { session, sessionManager } = createTestSession({ responses: [answer("a"), answer("b")] });
+		await session.prompt("mine");
+		const getApiKey = session.modelRegistry.getApiKey.bind(session.modelRegistry);
+		session.modelRegistry.getApiKey = async (...args) => {
+			reached.resolve();
+			await gate.promise;
+			if (end === "error") throw new Error("no key");
+			return getApiKey(...args);
+		};
+		const job = session.prompt("nightly", { byClock: "job-1" }).catch(() => {});
+		await reached.promise;
+		expect(startedByClock(sessionManager)).toBe(true);
+		const stopped = end === "abort" ? session.abort() : undefined;
+		gate.resolve();
+		await Promise.all([job, stopped]);
+		expect([end, startedByClock(sessionManager)]).toEqual([end, false]);
+	}
 });
