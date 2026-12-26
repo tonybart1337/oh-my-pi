@@ -10,7 +10,7 @@ as `~/.local/bin/omp-dev` (a symlink into `~/.local/lib/omp-fork/<version>-<sha>
 | `omp-fork update` | fetch upstream tags; rebase the patches onto the newest `vX.Y.Z` whose natives are on npm (tags upstream never published are skipped; patches already upstream drop out); type-check, run the collab tests, build, publish, push `tony/stable` |
 | `omp-fork install` | test and publish the branch as it is |
 | `omp-fork status` | published build, patch series, newest upstream release |
-| `omp-fork setup` | install the script and the `omp-fork` systemd user timer (every 6h) |
+| `omp-fork setup` | install the script and the `omp-fork` systemd user timer (every 6h); a timer you stopped stays stopped |
 
 `omp update` gets the newest package (`agent omp-ui update`), or without the package runs `omp-fork update`, so
 upstream's updater never replaces the patched OMP.
@@ -70,7 +70,7 @@ offers it. A part that fails is told once and leaves the last good set in place.
 
 Upstream's code (`bun install`, the addon's build, type check, tests) runs only in the publisher's sandbox, on a worktree of its own
 under `~/.cache/omp-publisher`: it sees neither this user's files and keys nor what is published, and has no network except to
-fetch packages. Git runs without the repository's hooks. The agent that resolves a conflict is the exception: it is a chat like any other.
+fetch packages, which reaches public addresses only. Git runs without the repository's hooks. The agent that resolves a conflict is the exception: it is a chat like any other.
 
 The addon comes from npm unless patches touch native code; then upstream's Bazel build makes it, for glibc 2.17 and later on
 Linux, and on the Mac without Apple's on-device models. Bun is pinned with its checksums in `omp-release`.

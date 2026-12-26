@@ -16,7 +16,7 @@ REPO="${OMP_FORK_REPO:-$HOME/projects/open-source/.worktrees/oh-my-pi_fork-stabl
 BRANCH="${OMP_FORK_BRANCH:-tony/stable}"
 RELEASES="${OMP_RELEASES:-$HOME/.local/state/omp-releases}"
 PARTS="$RELEASES/parts"
-CACHE="${OMP_PUBLISHER_CACHE:-$HOME/.cache/omp-publisher}"
+CACHE=$(realpath -m "${OMP_PUBLISHER_CACHE:-$HOME/.cache/omp-publisher}")
 # From crates/omp-ui/package of agents-tools, which installs it.
 PUBLISHER="${OMP_PUBLISHER:-$HOME/.local/lib/omp-publisher}"
 TREE="$CACHE/omp"
@@ -50,9 +50,18 @@ newest() { echo "$(git -C "$REPO" show "$BRANCH:packages/coding-agent/package.js
 sandbox() {
 	local bun
 	bun=$(< "$TREE/.bun-version")
+	# mise also takes paths, and what it finds there would be shown to upstream's code.
+	[[ $bun =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die ".bun-version is not a version"
 	mise install --quiet "bun@$bun" "cmake@$CMAKE" "ninja@$NINJA" "bazelisk@$BAZELISK"
 	SANDBOX_PATH="$(mise where "bun@$bun")/bin:$(dirname "$(mise x "cmake@$CMAKE" -- which cmake)"):$(mise where "ninja@$NINJA"):$(mise where "bazelisk@$BAZELISK")" \
 		bash "$PUBLISHER/sandbox.sh" "$@"
+}
+
+# straight PATH…: that there is no link on the way. Upstream's code could have made one to anywhere in this user's
+# files, and what comes next reads or writes there.
+straight() {
+	local path
+	for path in "$@"; do [[ $(realpath -m "$path") == "$path" ]] || die "$path leads somewhere else"; done
 }
 
 # checkout COMMIT: the sources, installed.
@@ -62,6 +71,8 @@ checkout() {
 	[[ -e $TREE/.git ]] || git -C "$REPO" worktree add --quiet --force --detach "$TREE" "$1"
 	# Nothing upstream put into the repository runs here.
 	git -C "$TREE" -c core.hooksPath=/dev/null checkout --quiet --force --detach "$1"
+	# Nor does it find what an earlier build or its tests left.
+	git -C "$TREE" -c core.hooksPath=/dev/null clean --quiet -ffdx
 	# The full install also generates the files that are not in git.
 	sandbox --net "$TREE" bun install --frozen-lockfile >&2
 }
@@ -72,7 +83,10 @@ valid() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{10}$ ]] || die "not a versio
 # upstream's from npm, or our own build when patches touch native code.
 natives() (
 	cd "$TREE"
+	straight "$TREE"/{MODULE.bazel,bazel/toolchains/darwin/sdk.bzl,crates/natives/src/applefm/build-bridge.sh,packages/natives/{package.json,native}}
 	version=$(jq -r .version packages/natives/package.json)
+	# npm would take an address or a path too.
+	[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "packages/natives has no version"
 	addon=pi_natives.$SYSTEM.node
 	base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
 	if git diff --quiet "$base" HEAD -- crates packages/natives; then
@@ -123,6 +137,7 @@ build() {
 	mkdir "$stage/files"
 	rsync -a --exclude=node_modules --exclude=/packages/coding-agent/dist --exclude='pi_natives.*.node' --exclude=/packages/*/test \
 		"$TREE"/{packages,assets,patches,package.json,bun.lock,bunfig.toml,tsconfig.json,tsconfig.base.json} "$stage/files/"
+	straight "$TREE/packages/natives/native/pi_natives.$SYSTEM.node" "$stage/files/packages/natives/native"
 	cp "$TREE/packages/natives/native/pi_natives.$SYSTEM.node" "$stage/files/packages/natives/native/"
 	sandbox --net "$stage/files" bun install --frozen-lockfile --production --ignore-scripts --os="${SYSTEM%-*}" --cpu="${SYSTEM#*-}" >&2
 	own_bun "$stage/files/bin/bun"
@@ -149,28 +164,30 @@ gates() {
 	local passed="$CACHE/passed"
 	[[ $(cat "$passed" 2> /dev/null) != "$1" ]] || return 0
 	checkout "${1##*-}"
+	straight "$TREE/packages/natives/native"
 	tar -xJf "$PARTS/omp-$1-linux-x64.tar.xz" -C "$TREE" ./packages/natives/native/pi_natives.linux-x64.node
-	sandbox "$TREE" sh -c 'cd packages/coding-agent && bun run check:types && bun test test/collab' >&2 || die "$1 fails its tests"
+	sandbox --home tests "$TREE" sh -c 'cd packages/coding-agent && bun run check:types && bun test test/collab' >&2 || die "$1 fails its tests"
 	echo "$1" > "$passed"
 }
 
 offer() { bash "$PUBLISHER/publish.sh" part "$SYSTEM" omp "omp-$1-$SYSTEM.tar.xz"; }
 step() { OMP_STEP_LOG="journalctl --user -u omp-fork -u omp-release" bash "$PUBLISHER/publish.sh" step "$@"; }
 
-# Linux first: its tests and its build are what the Mac's OMP is tried with here.
+# Linux first: its tests and its build are what the Mac's OMP is tried with here. It succeeds once Linux has the
+# version: a Mac build that fails is told by itself and made again the next time, and must not hold up the branch,
+# or each run would rebase again and make another Linux version.
 publish() {
-	local version=${1:-} system failed=0
+	local version=${1:-} system
 	version=${version:-$(newest)}
 	valid "$version"
 	step "OMP for Linux" "$0" linux-x64 build "$version" || return 1
 	step "OMP tests" "$0" linux-x64 gates "$version" || return 1
-	step "OMP for Mac" "$0" darwin-arm64 build "$version" || failed=1
+	if [[ $SYSTEM != linux-x64 ]]; then step "OMP for Mac" "$0" darwin-arm64 build "$version" || [[ -z $SYSTEM ]] || return 1; fi
 	for system in linux-x64 darwin-arm64; do
 		[[ -z $SYSTEM || $SYSTEM == "$system" ]] || continue
 		[[ -f $PARTS/omp-$version-$system.tar.xz.json ]] || continue
-		step "offering OMP to $system" "$0" "$system" offer "$version" || failed=1
+		step "offering OMP to $system" "$0" "$system" offer "$version" || [[ $system != "${SYSTEM:-linux-x64}" ]] || return 1
 	done
-	return "$failed"
 }
 
 setup() {
