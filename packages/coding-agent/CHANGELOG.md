@@ -29,6 +29,7 @@
 
 ### Fixed
 
+- The shell's built-in `diff` compares large files block by block instead of loading them, and built-in commands that need a whole file or their whole input refuse more than 1 GiB; one `diff -rq` over 20 GB files could end every chat of the shared host
 - Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 - A tool turned off and on again (such as `goal` for a second goal) is announced as available again when the prompt was re-rendered in between; the model kept believing it was gone
 - A session open in two terminals that both wrote it while the omp daemon was away keeps saving in both: the one that does not own it goes on as a separate session with everything so far, instead of "Another writer holds session" on every save

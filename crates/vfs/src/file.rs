@@ -348,6 +348,20 @@ fn select_readable(fd: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> io::Re
 /// spare capacity is zeroed one step at a time, never all at once.
 const READ_STEP: usize = 256 * 1024;
 
+/// Most a whole-input read loads. The process serves every shell at once, so
+/// one command that needs more fails instead of ending all of them.
+pub const MAX_WHOLE_READ: u64 = 1 << 30;
+
+fn too_large_to_load() -> io::Error {
+	io::Error::new(
+		io::ErrorKind::FileTooLarge,
+		format!(
+			"over {} GiB, too large for this built-in command; the system's own can be run by its full path",
+			MAX_WHOLE_READ >> 30
+		),
+	)
+}
+
 /// Reads `file` (a host file) through [`HostReader`] when `cancel` is set.
 pub(crate) fn read_host<T>(
 	file: &std::fs::File,
@@ -364,11 +378,18 @@ pub(crate) fn read_host<T>(
 /// position and the end first (`None` for pipes and devices, which have no
 /// length), so a whole-file read takes one allocation of the right size
 /// instead of growing by doubling.
-pub(crate) fn read_to_end_sized(
+///
+/// # Errors
+///
+/// [`io::ErrorKind::FileTooLarge`] past [`MAX_WHOLE_READ`], else the read error.
+pub fn read_to_end_sized(
 	reader: &mut impl Read,
 	left: Option<u64>,
 	buf: &mut Vec<u8>,
 ) -> io::Result<usize> {
+	if left.is_some_and(|left| left > MAX_WHOLE_READ) {
+		return Err(too_large_to_load());
+	}
 	if let Some(left) = left
 		.and_then(|left| usize::try_from(left).ok())
 		.filter(|&left| left > 0)
@@ -378,6 +399,12 @@ pub(crate) fn read_to_end_sized(
 	}
 	let start = buf.len();
 	loop {
+		// Pipes and devices tell no length beforehand.
+		if (buf.len() - start) as u64 > MAX_WHOLE_READ {
+			buf.truncate(start);
+			buf.shrink_to_fit();
+			return Err(too_large_to_load());
+		}
 		if buf.len() == buf.capacity() {
 			// A full buffer may sit exactly at EOF: probe before growing it.
 			let mut probe = [0; 32];

@@ -2566,6 +2566,19 @@ mod tests {
 		(code, capture.out(), capture.err())
 	}
 
+	/// A shell's reads carry its token; whole ones past the limit fail before
+	/// anything is allocated.
+	#[test]
+	fn a_file_past_the_whole_read_limit_is_refused() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("sparse");
+		std::fs::File::create(&path).unwrap().set_len(omp_vfs::MAX_WHOLE_READ + 1).unwrap();
+		let fs = omp_vfs::BlockingFs::native().with_cancellation(tokio_util::sync::CancellationToken::new());
+		assert_eq!(fs.read(&path).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+		let error = super::read::load_file(&fs, &path).unwrap_err();
+		assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+	}
+
 	fn run_jq(args: &[&str], stdin: &str) -> (i32, String, String) {
 		let (code, capture) = run_util::<Jq>(args, stdin, ".");
 		(code, capture.out(), capture.err())
