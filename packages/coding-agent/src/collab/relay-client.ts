@@ -12,6 +12,7 @@
 import { getProxyForUrl } from "@oh-my-pi/pi-ai/utils/proxy";
 import { logger } from "@oh-my-pi/pi-utils";
 import { sealText } from "@oh-my-pi/pi-utils/aes-gcm";
+import { FrameStream, GuestFrameOrder, HostFrameOrder } from "@oh-my-pi/pi-wire/frame-order";
 import { RelayRetry } from "@oh-my-pi/pi-wire/relay-retry";
 import { open } from "./crypto";
 import { type CollabFrame, type EncodedFrame, encodeEventFrame, type RelayControlMessage } from "./protocol";
@@ -97,6 +98,8 @@ interface PendingMessageDelta {
 interface PendingSend {
 	frames: Iterator<CollabFrame | string>;
 	targetPeer: number;
+	/** Numbers these frames as they are sealed. */
+	stream: FrameStream;
 	/** Payload charged against {@link MAX_PENDING_SEND_BYTES} on top of the per-entry overhead; waived while this entry is the head. */
 	bytes: number;
 	/** Materializes frames as the transport drains; the welcome-plus-snapshot batch. */
@@ -176,6 +179,11 @@ export class CollabSocket {
 	 * trace, so a backed-up head cannot accumulate history behind it.
 	 */
 	#preparing = new Set<Promise<void>>();
+	/** Numbers what this side sends; a guest's `hello` begins a new one. */
+	#stream = new FrameStream();
+	/** Refuse what the relay repeats. They outlive reconnects, as the key does. */
+	readonly #fromGuests = new GuestFrameOrder();
+	readonly #fromHost = new HostFrameOrder();
 	/** Serializes open() so frames are delivered in arrival order. */
 	#recvChain: Promise<void> = Promise.resolve();
 	#pendingSends: PendingSend[] = [];
@@ -233,6 +241,11 @@ export class CollabSocket {
 	 */
 	isAdmitting(peerId: number): boolean {
 		return !this.#retiredPeers.has(peerId) && !this.#shedPeers.has(peerId);
+	}
+
+	/** How `peer` numbers its frames, for the welcome that answers it; undefined for a guest that does not. */
+	streamOf(peerId: number): number | undefined {
+		return this.#fromGuests.streamOf(peerId);
 	}
 
 	/** Fires on every reconnect: the relay recreated the room and reissues peer ids from 1. */
@@ -337,6 +350,10 @@ export class CollabSocket {
 		}
 		let serialized: string;
 		try {
+			if (typeof frame !== "string" && frame.t === "hello") {
+				this.#stream = new FrameStream();
+				frame = { ...frame, stream: this.#stream.id };
+			}
 			serialized = typeof frame === "string" ? frame : JSON.stringify(frame);
 		} catch (err) {
 			settleSuperseded();
@@ -354,6 +371,7 @@ export class CollabSocket {
 		const admitted = this.#enqueueSend({
 			frames: [serialized].values(),
 			targetPeer,
+			stream: this.#stream,
 			bytes: Buffer.byteLength(serialized),
 			lazy: false,
 			advisory,
@@ -380,6 +398,7 @@ export class CollabSocket {
 		return this.#enqueueSend({
 			frames: frames[Symbol.iterator](),
 			targetPeer,
+			stream: this.#stream,
 			bytes: retainedBytes,
 			lazy: true,
 			advisory: false,
@@ -442,6 +461,7 @@ export class CollabSocket {
 	 */
 	#resetForRecreatedRoom(): void {
 		this.#roomGeneration++;
+		this.#fromGuests.leaveAll();
 		this.#retiredPeers.clear();
 		this.#shedPeers.clear();
 		this.#resyncDiscardedPeers.clear();
@@ -646,7 +666,7 @@ export class CollabSocket {
 				if (this.#closed || generation !== this.#sendGeneration) return;
 				if (pending.cancelled) continue;
 				const serialized = typeof next.value === "string" ? next.value : JSON.stringify(next.value);
-				const sealed = await sealText(this.#opts.key, serialized);
+				const sealed = await sealText(this.#opts.key, serialized, pending.stream.nextIv());
 				if (this.#closed || generation !== this.#sendGeneration) return;
 				if (pending.cancelled) continue;
 				if ((await this.#sendEnvelope(pending, packEnvelope(pending.targetPeer, sealed), generation)) === "stop") {
@@ -672,7 +692,7 @@ export class CollabSocket {
 				value = next.value;
 			}
 			const serialized = typeof value === "string" ? value : JSON.stringify(value);
-			const sealed = await sealText(this.#opts.key, serialized);
+			const sealed = await sealText(this.#opts.key, serialized, pending.stream.nextIv());
 			if (this.#closed || generation !== this.#sendGeneration) return;
 			if (pending.cancelled) continue;
 			const envelope = packEnvelope(pending.targetPeer, sealed);
@@ -764,6 +784,7 @@ export class CollabSocket {
 		// closed room applies to the reopened one, which is the reconnect hole with a
 		// synchronous trigger instead of a timer.
 		this.#roomGeneration++;
+		this.#fromGuests.leaveAll();
 		this.#retiredPeers.clear();
 		this.#shedPeers.clear();
 		this.#resyncDiscardedPeers.clear();
@@ -971,6 +992,7 @@ export class CollabSocket {
 					return;
 				}
 				if (stale()) return;
+				if (!this.#inOrder(frame, envelope.payload, envelope.peerId)) return;
 				if (this.#ws === ws) {
 					this.#retryMissingRoom = false;
 					this.#attempt = 0;
@@ -980,6 +1002,21 @@ export class CollabSocket {
 			.catch((err: unknown) => {
 				logger.debug("collab: frame handler failed", { error: String(err) });
 			});
+	}
+
+	/** Whether a frame the relay delivered is new. An honest relay never delivers one that is not. */
+	#inOrder(frame: CollabFrame, sealed: Uint8Array, peer: number): boolean {
+		if (this.#opts.role === "guest") {
+			if (this.#fromHost.accept(sealed, frame, this.#stream.id)) return true;
+		} else {
+			const verdict = this.#fromGuests.accept(peer, sealed, frame);
+			if (verdict === "accepted") return true;
+			if (verdict === "full") {
+				this.send({ t: "error", message: "This room has seen too many messages; reload to join it again" }, peer);
+			}
+		}
+		logger.warn("collab: refused a frame the relay repeated or reordered", { type: frame.t, peer });
+		return false;
 	}
 
 	/**
@@ -1006,6 +1043,7 @@ export class CollabSocket {
 		void this.#recvChain.then(() => {
 			if (generation !== this.#roomGeneration) return;
 			if (this.#retiredPeers.has(peer)) this.#retiredPeers.set(peer, true);
+			this.#fromGuests.leave(peer);
 			this.#trimRetired();
 		});
 	}

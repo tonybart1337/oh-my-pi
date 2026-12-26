@@ -427,6 +427,8 @@ export type GuestFrame =
 			 * from elsewhere set it so a long session joins in constant time.
 			 */
 			snapshotTailBytes?: number;
+			/** The stream this frame begins, which numbers the guest's frames (see `frame-order.ts`). */
+			stream?: number;
 	  }
 	/** `followUp`: wait for the running turn to finish instead of steering it (the TUI's Ctrl+Enter). */
 	| { t: "prompt"; text: string; images?: ImageContent[]; followUp?: true }
@@ -480,6 +482,8 @@ export type HostFrame =
 			 * guest requested `snapshotTailBytes`; earlier entries were omitted.
 			 */
 			historyTruncated?: boolean;
+			/** `stream` of the `hello` this answers. */
+			stream?: number;
 	  }
 	/**
 	 * Targeted snapshot fragment delivered after `welcome`. Hosts split the

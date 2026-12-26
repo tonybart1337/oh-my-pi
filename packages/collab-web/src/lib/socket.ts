@@ -7,6 +7,7 @@
  */
 
 import type { GuestFrame, HostFrame, RelayControlMessage } from "@oh-my-pi/pi-wire";
+import { FrameStream, HostFrameOrder } from "@oh-my-pi/pi-wire/frame-order";
 import { RelayRetry } from "@oh-my-pi/pi-wire/relay-retry";
 import { open, seal } from "./codec";
 import { packEnvelope, unpackEnvelope } from "./link";
@@ -47,6 +48,10 @@ export class CollabSocket {
 	#retryMissingRoom = false;
 	/** Serializes seal() so frames hit the wire in send() order. */
 	#sendChain: Promise<void> = Promise.resolve();
+	/** Numbers what this side sends; each `hello` begins a new one. */
+	#stream = new FrameStream();
+	/** Refuses what the relay repeats. It outlives reconnects, as the key does. */
+	readonly #fromHost = new HostFrameOrder();
 	/** Serializes open() so frames are delivered in arrival order. */
 	#recvChain: Promise<void> = Promise.resolve();
 	/** Envelopes sealed while disconnected, flushed on the next open. */
@@ -69,10 +74,15 @@ export class CollabSocket {
 	}
 
 	send(frame: GuestFrame, targetPeer = 0): void {
+		if (frame.t === "hello") {
+			this.#stream = new FrameStream();
+			frame = { ...frame, stream: this.#stream.id };
+		}
+		const stream = this.#stream;
 		this.#sendChain = this.#sendChain
 			.then(async () => {
 				if (this.#closed) return;
-				const sealed = await seal(await this.#opts.key, frame);
+				const sealed = await seal(await this.#opts.key, frame, stream.nextIv());
 				const envelope = packEnvelope(targetPeer, sealed);
 				const ws = this.#ws;
 				if (ws && ws.readyState === WebSocket.OPEN) {
@@ -162,6 +172,10 @@ export class CollabSocket {
 					return;
 				}
 				if (this.#ws !== ws) return;
+				if (!this.#fromHost.accept(envelope.payload, frame, this.#stream.id)) {
+					console.warn("collab: refused a frame the relay repeated or reordered");
+					return;
+				}
 				this.#retryMissingRoom = false;
 				this.#attempt = 0;
 				this.onFrame?.(frame, envelope.peerId);

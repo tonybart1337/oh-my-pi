@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `frame-order` numbers sealed collab frames in their IV and refuses repeated or reordered ones; `hello` and `welcome` carry the `stream` that ties them together.
+
 ## [19.8.13] - 2026-12-24
 
 ### Added

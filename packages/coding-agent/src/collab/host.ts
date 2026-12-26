@@ -1157,6 +1157,7 @@ export class CollabHost {
 			entryCount: snapshotEntries.json.length,
 			readOnly: canWrite ? undefined : true,
 			historyTruncated: start > 0 ? true : undefined,
+			stream: socket.streamOf(peerId),
 		});
 		// Welcome, chunks and replayed asks are one queue entry: up to
 		// MAX_PENDING_UI_REQUESTS asks would exceed the peer's share on their own.

@@ -125,6 +125,10 @@ Every session payload (entries, events, state, prompts) is sealed with AES-256-G
 - opaque ciphertext frames and their sizes,
 - a 4-byte routing prefix (which guest a frame targets).
 
+The relay cannot repeat or reorder what it carries either. Each side numbers its frames in the AES-GCM IV (6 random bytes that name a stream, then a 6-byte counter), and a guest begins a new stream with every `hello`. For the life of the room key, the host takes each guest frame at most once and in order, on the connection that said hello, also after a reconnect. A guest takes only the `welcome` that names the stream of its own `hello`, and later host frames once and in order. The key lives as long as the room: a session switch or a restarted host makes a new one. A relay can still hold frames back or drop them.
+
+An older guest or host works with a newer one. From a guest that does not number its frames, the host still takes each frame only once, but cannot check the order. A guest checks nothing of a host that does not number its frames.
+
 Possession of the link is the trust boundary: a full link reads and steers the session, a view-only link reads it. Share both like secrets.
 
 ## Guest permission model

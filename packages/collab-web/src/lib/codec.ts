@@ -25,8 +25,8 @@ export function importRoomKey(raw: Uint8Array): Promise<CryptoKey> {
 	return crypto.subtle.importKey("raw", asStrictBytes(raw), AES_ALGORITHM, false, ["encrypt", "decrypt"]);
 }
 
-export async function seal(key: CryptoKey, frame: WireFrame): Promise<Uint8Array> {
-	return sealText(key, JSON.stringify(frame));
+export async function seal(key: CryptoKey, frame: WireFrame, iv?: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+	return sealText(key, JSON.stringify(frame), iv);
 }
 
 /** Inverse of {@link seal}. Throws on auth failure or malformed input. */

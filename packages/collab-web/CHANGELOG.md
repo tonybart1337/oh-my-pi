@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Web guests refuse messages that a relay repeats or reorders.
+
 ## [19.5.1] - 2026-12-11
 
 ### Fixed

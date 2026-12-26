@@ -83,6 +83,8 @@ export type CollabFrame =
 			readOnly?: boolean;
 			/** Only the newest entries were sent, at the guest's `snapshotTailBytes` request. */
 			historyTruncated?: boolean;
+			/** `stream` of the `hello` this answers. */
+			stream?: number;
 	  }
 	/**
 	 * Targeted snapshot fragment delivered after `welcome`. Splits a large

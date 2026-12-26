@@ -5,12 +5,21 @@
  * requests. One host over the in-memory relay is shared by every case.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { importRoomKey } from "@oh-my-pi/pi-coding-agent/collab/crypto";
 import { CollabHost } from "@oh-my-pi/pi-coding-agent/collab/host";
+import { COLLAB_PROTO, parseCollabLink } from "@oh-my-pi/pi-coding-agent/collab/protocol";
+import { CollabSocket } from "@oh-my-pi/pi-coding-agent/collab/relay-client";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { defer, hostContext, joinRawGuest, joinWelcomed, RELAY_URL, runDeferred } from "../helpers/tcodingagen21";
 import { installInMemoryRelay, uninstallInMemoryRelay } from "./helpers/in-memory-relay";
+
+function parsed(link: string) {
+	const result = parseCollabLink(link);
+	if ("error" in result) throw new Error(result.error);
+	return result;
+}
 
 const prompts: { from?: string }[] = [];
 const counts = { aborts: 0, resumes: 0 };
@@ -86,6 +95,23 @@ describe("collab read-only links", () => {
 		expect(await prompted.promise).toEqual({ from: "writer" });
 		expect(prompts).toHaveLength(1);
 		expect(host.participants.find(p => p.name === "writer")?.readOnly).toBeUndefined();
+	});
+
+	it("welcomes a guest by the stream its hello began", async () => {
+		const socket = new CollabSocket({
+			wsUrl: parsed(host.link).wsUrl,
+			role: "guest",
+			key: await importRoomKey(parsed(host.link).key),
+		});
+		defer(() => socket.close());
+		const welcomed = Promise.withResolvers<number | undefined>();
+		socket.onFrame = frame => {
+			if (frame.t === "welcome") welcomed.resolve(frame.stream);
+		};
+		socket.onOpen = () => socket.send({ t: "hello", proto: COLLAB_PROTO, name: "numbered" });
+		socket.connect();
+		// Without a stream the guest would take this for a host that numbers nothing, and check nothing.
+		expect(await welcomed.promise).toBeNumber();
 	});
 
 	it("keeps a remotely killed subagent tombstoned", async () => {
