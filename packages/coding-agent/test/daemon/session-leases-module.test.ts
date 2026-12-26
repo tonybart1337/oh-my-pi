@@ -2,6 +2,7 @@ import { expect, it, setSystemTime } from "bun:test";
 import { setImmediate } from "node:timers/promises";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { rejectionOf } from "../helpers/rejection";
+import { processStartTime } from "../../src/daemon/children";
 import type { ModuleClient, ModuleContext, ModuleTunnel } from "../../src/daemon/module";
 import { SessionLeasesModule } from "../../src/daemon/modules/session-leases";
 import { GLOBAL_SCOPE } from "../../src/daemon/protocol";
@@ -383,4 +384,31 @@ it("hands live claims to the next daemon image for their process to take back, o
 	const later = fixture();
 	await later.module.init(context);
 	expect(await later.call(cli, "probe", { profile, ids: ["a"] })).toEqual([false]);
+});
+
+it("names the live process behind each claim, and nobody for one that exited or whose pid was reused", async () => {
+	using dir = TempDir.createSync("omp-session-leases-");
+	const context = { stateDir: dir.path() } as ModuleContext;
+	const claim = { profile, until: Date.now() + 60_000 };
+	await Bun.write(
+		dir.join("claims.json"),
+		JSON.stringify({ claims: [{ ...claim, key: "session:reused", pid: process.pid, startedAt: 1 }] }),
+	);
+	const f = fixture();
+	await f.module.init(context);
+	const child = Bun.spawn(["true"]);
+	await child.exited;
+	const exited: ModuleClient = { connectionId: "exited", pid: child.pid, build: "test" };
+	expect(await f.claim(live, "a", true)).toBe(true);
+	// The daemon has not seen this one's connection close yet.
+	expect(await f.claim(exited, "b")).toBe(true);
+	const owners = () => f.call(cli, "owners", { ids: ["a", "b", "reused", "free"] });
+	const holder = { pid: process.pid, startedAt: processStartTime(process.pid) };
+	expect(await owners()).toEqual([holder, null, null, null]);
+	// Its process may take the claim back, so it still writes the session.
+	f.module.disconnected(live);
+	expect(await owners()).toEqual([holder, null, null, null]);
+	// Asking took nothing: the free one is still free.
+	expect(await f.claim(other, "free")).toBe(true);
+	await expect(f.call(cli, "owners", { ids: "a" })).rejects.toThrow("Invalid session ids");
 });

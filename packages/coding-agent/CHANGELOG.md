@@ -12,6 +12,7 @@
 - The shared host can open chats on OMP's own logins and `models.yml`, without a gateway (source `own`), and its clients can list, add, renew and remove those logins
 - The shared host can open chats through model gateways on other computers, with the client key of one of their profiles
 - A chat of the shared host can have several sources of models in one list (`sources`): gateways and OMP's own logins. The next one takes over when one fails, and one that is away does not hold up the others
+- Local tools can ask the daemon which process writes a session (`owners` of `session-leases`); such a `passive` connection does not keep the daemon running
 - Collab host listings report `awaitingWork`: the turn ended, but a background job or subagent will resume the session
 - Shared terminals now use OMP's interactive welcome, composer, status bar, formatted messages and tool cards.
 - Dedicated profile runtimes reject sessions from other profiles. Kubernetes hosts use the profile's gateway bindings and private relay.

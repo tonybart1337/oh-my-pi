@@ -23,6 +23,13 @@ export interface SessionOwnerInfo {
 	directories?: readonly string[];
 }
 
+/** The process holding a session's lease, as the daemon's `owners` call reports it. */
+export interface SessionLeaseOwner {
+	pid: number;
+	/** When that process started (ms since epoch), to tell it from a later one with its pid; absent if unknown. */
+	startedAt?: number;
+}
+
 /** Apply one move only: an explicit journal or bucket mapping wins over its containing project. */
 export function remapMovePath(value: string, paths: readonly ProjectPathMove[]): string {
 	if (!path.isAbsolute(value)) return value;

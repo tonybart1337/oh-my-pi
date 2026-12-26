@@ -103,6 +103,32 @@ describe("daemon idle grace from env", () => {
 		expect(FileLock.isHeld(path.join(d.dir, "daemon.lock"))).toBe(false);
 	}, 30_000);
 
+	it("a passive client that keeps asking does not delay the exit, and does not cut a client's fresh grace short", async () => {
+		const { conn, daemon: d } = await startDaemon({ [DAEMON_IDLE_EXIT_GRACE_ENV]: "1500" });
+		const watching = await d.connect({ passive: true });
+		await conn.close();
+		const left = performance.now();
+		let answers = 0;
+		while (performance.now() - left < 1_000) {
+			const asking = await d.connect({ passive: true });
+			expect(
+				await asking.request({ op: "call", module: "session-leases", method: "owners", params: { ids: ["a"] } }),
+			).toEqual({ result: [null] });
+			await asking.close();
+			answers++;
+			await Bun.sleep(100);
+		}
+		expect(answers).toBeGreaterThan(2);
+		// A client in between still earns the whole grace.
+		const client = await d.connect();
+		await client.close();
+		await Bun.sleep(1_000);
+		expect(d.running).toBe(true);
+		const exited = await Promise.race([d.exited.then(() => true), Bun.sleep(2_000).then(() => false)]);
+		expect(exited).toBe(true);
+		await watching.closed;
+	}, 30_000);
+
 	it("does not collapse a grace past the 32-bit timer limit into a near-instant exit", async () => {
 		// setTimeout delays above 2^31 - 1 overflow to ~1 ms; the daemon must wait in chunks instead.
 		const { conn, daemon: d } = await startDaemon({ [DAEMON_IDLE_EXIT_GRACE_ENV]: String(2 ** 31) });

@@ -288,8 +288,6 @@ class Daemon {
 	#accept(connection: IpcConnection): void {
 		const state = new DaemonConnection(connection);
 		this.#connections.add(state);
-		clearTimeout(this.#idleTimer);
-		this.#idleTimer = undefined;
 		connection.start(
 			line => void this.#onLine(state, line),
 			() => this.#onClose(state),
@@ -316,7 +314,9 @@ class Daemon {
 				if (hello.token !== this.#token) throw new Error("Daemon authentication failed");
 				if (this.#closing) throw new Error("Daemon is shutting down");
 				state.hello = hello;
-				this.#servedClient = true;
+				if (!hello.passive) this.#servedClient = true;
+				// Stops a running idle wait, unless the client is passive.
+				this.#scheduleIdleExit();
 				state.client = {
 					connectionId: state.client.connectionId,
 					pid: hello.client.pid,
@@ -556,7 +556,8 @@ class Daemon {
 	}
 
 	#keepsDaemonAlive(): boolean {
-		return this.#connections.size > 0 || this.#touch?.active === true || this.#units.keepsDaemonAlive();
+		for (const { hello } of this.#connections) if (!hello?.passive) return true;
+		return this.#touch?.active === true || this.#units.keepsDaemonAlive();
 	}
 
 	/** Exit once no control connection, touch route, or managed unit needs the daemon. */

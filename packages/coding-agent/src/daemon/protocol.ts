@@ -62,6 +62,8 @@ export type UnitRef = string | { kind: string; scope: UnitScope; key: string };
 export interface DaemonHello {
 	v: number;
 	token: string;
+	/** This connection only asks: it neither keeps the daemon running nor restarts its idle wait. */
+	passive?: boolean;
 	client: {
 		pid: number;
 		/** omp `VERSION` of the client. */

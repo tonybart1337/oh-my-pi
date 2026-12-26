@@ -112,13 +112,19 @@ export class DaemonConn {
 		);
 	}
 
-	static async connect(endpoint: string, token: string, onResult: (result: unknown) => void): Promise<DaemonConn> {
+	static async connect(
+		endpoint: string,
+		token: string,
+		onResult: (result: unknown) => void,
+		passive?: boolean,
+	): Promise<DaemonConn> {
 		const conn = await IpcConnection.connect(endpoint, { framing: "lines", timeoutMs: 1_000 });
 		const instance = new DaemonConn(conn, onResult);
 		conn.send(
 			JSON.stringify({
 				v: DAEMON_PROTOCOL_VERSION,
 				token,
+				passive,
 				client: { pid: process.pid, build: "0.0.0-test", exe: [] },
 			}),
 		);
@@ -311,10 +317,15 @@ export class TestDaemon {
 	}
 
 	/** Another control connection to the running daemon. */
-	async connect(): Promise<DaemonConn> {
+	async connect(options?: { passive?: boolean }): Promise<DaemonConn> {
 		const token = (await fs.readFile(path.join(this.dir, "token"), "utf8")).trim();
 		if (!token) throw new Error("Daemon token is not written yet");
-		const conn = await DaemonConn.connect(ipcEndpoint(this.dir, "daemon"), token, result => this.#track(result));
+		const conn = await DaemonConn.connect(
+			ipcEndpoint(this.dir, "daemon"),
+			token,
+			result => this.#track(result),
+			options?.passive,
+		);
 		this.#conns.add(conn);
 		void conn.closed.then(() => this.#conns.delete(conn));
 		return conn;

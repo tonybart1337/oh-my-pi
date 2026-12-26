@@ -7,6 +7,7 @@ import {
 	remapMovePath,
 	SESSION_LEASES_CAPABILITY,
 	SESSION_LEASES_KIND,
+	type SessionLeaseOwner,
 	type SessionOwnerInfo,
 } from "../../session/move-control";
 import { isSameProcess, processStartTime } from "../children";
@@ -206,6 +207,13 @@ export class SessionLeasesModule implements DaemonModule {
 		return undefined;
 	}
 
+	/** The process that holds `key`, checked against its start time so a reused pid is nobody's; null when none does. */
+	#owner(key: string): SessionLeaseOwner | null {
+		const lease = this.#lease(key);
+		if (!lease || !isSameProcess(lease.pid, lease.startedAt)) return null;
+		return { pid: lease.pid, startedAt: lease.startedAt };
+	}
+
 	policy(): UnitPolicy {
 		return POLICY;
 	}
@@ -272,6 +280,10 @@ export class SessionLeasesModule implements DaemonModule {
 			listener.invitation = crypto.randomUUID();
 			this.#invitations.set(listener.invitation, listener);
 			return listener.invitation;
+		}
+		if (method === "owners") {
+			if (!strings(raw.ids)) throw new Error("Invalid session ids");
+			return raw.ids.map(id => this.#owner(`session:${id}`));
 		}
 		if (method === "ack") {
 			if (!nonempty(raw.id) || (raw.error !== undefined && typeof raw.error !== "string")) {
