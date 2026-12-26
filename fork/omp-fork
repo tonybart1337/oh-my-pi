@@ -188,12 +188,15 @@ require_clean() {
 # installed build once per omp home (rpc mode, stdin closed: no model call) with that
 # home's extensions, as a real session loads them, and prints every load failure.
 broken_extensions() {
-	local home
+	local home empty
+	# OMP loads extensions from the directory it starts in, so not one where others can write.
+	empty=$(mktemp -d)
 	for home in "$HOME"/.local/share/agent/*/omp-home "$HOME"/.omp/agent "$HOME"/.omp/profiles/*/agent; do
 		[[ -d "$home" ]] || continue
-		(cd /tmp && PI_CODING_AGENT_DIR="$home" timeout 30 "$BIN" --mode rpc --no-ui --no-session --no-lsp </dev/null 2>&1) |
+		(cd "$empty" && PI_CODING_AGENT_DIR="$home" timeout 30 "$BIN" --mode rpc --no-ui --no-session --no-lsp </dev/null 2>&1) |
 			grep 'Failed to load extension' || true
 	done | sort -u
+	rmdir "$empty" 2>/dev/null || rm -rf "$empty"
 }
 
 # Never blocks an install: the fix lives in the extension, not in the fork.
