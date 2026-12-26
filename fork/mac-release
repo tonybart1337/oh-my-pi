@@ -16,7 +16,10 @@ SHARED="${OMP_MAC_SHARED:-$HOME/.local/lib/omp-shared}"
 RELEASES="${OMP_MAC_RELEASES:-$HOME/.local/state/agent-omp-ui/releases}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omp-fork/mac-release.json"
 CACHE="${OMP_MAC_CACHE:-$HOME/.cache/omp-mac}"
-MANIFEST="$RELEASES/omp-darwin-arm64.json"
+SYSTEM=darwin-arm64
+# Names the app and OMP together: {system, published, app, omp}. The app's part is written by
+# crates/omp-ui/mac/release.sh of agents-tools.
+SET="$RELEASES/omp-$SYSTEM.json"
 NOTIFY_TO="${OMP_FORK_NOTIFY_TO:-195550206}"
 KEEP=3
 BAZELISK=1.31.0
@@ -43,7 +46,7 @@ state() {
 
 ask() { [[ ! -f $STATE ]] || jq -r "$1" "${@:2}" "$STATE"; }
 blocked() { [[ -n $(ask '.blocked[] | select(. == $v)' --arg v "$1") ]]; }
-offered() { [[ ! -f $MANIFEST ]] || jq -r .version "$MANIFEST"; }
+offered() { [[ ! -f $SET ]] || jq -r ".omp.version // empty" "$SET"; }
 
 # The version this PC runs: the release directory's name without its random end.
 here() {
@@ -97,9 +100,9 @@ mac_bun() {
 	install -D -m 755 "$cached" "$1"
 }
 
-# build VERSION: writes omp-<VERSION>.tar.xz and its manifest beside it, unless they are there.
+# build VERSION: writes the archive and its part of the set beside it, unless they are there.
 build() {
-	local version=$1 commit=${1##*-} tree="$CACHE/src" stage archive="omp-$1.tar.xz"
+	local version=$1 commit=${1##*-} tree="$CACHE/src" stage archive="omp-$1-$SYSTEM.tar.xz"
 	[[ ! -f $RELEASES/$archive.json ]] || return 0
 	# Shared hosts here run on the global Bun, so that is the one proven with this version.
 	[[ $(bun --version) == "$BUN" ]] || die "this PC runs Bun $(bun --version); pin it in fork/mac-release (BUN, BUN_SHA)"
@@ -142,10 +145,31 @@ build() {
 	log "built $archive"
 }
 
-# offer VERSION: Macs take it at their next look.
+# with_set COMMAND…: under the lock that the app's releases take too.
+with_set() (
+	exec 7> "$RELEASES/.omp-$SYSTEM.lock"
+	flock 7
+	"$@"
+)
+
+# change_set FILTER [jq args]: what is published later always has a later time.
+change_set() {
+	[[ -f $SET ]] || jq -n --arg system "$SYSTEM" '{$system, published: 0}' > "$SET"
+	jq "${@:2}" "$1 | .published = ([(now | floor), .published + 1] | max)" "$SET" > "$SET.tmp"
+	mv "$SET.tmp" "$SET"
+}
+
+# offer VERSION: Macs take it at their next look, if it works with the app they have: this PC's build of
+# the same version is started with what that app gives OMP.
 offer() {
-	cp "$RELEASES/omp-$1.tar.xz.json" "$MANIFEST.tmp"
-	mv "$MANIFEST.tmp" "$MANIFEST"
+	local app runtime
+	app=$([[ ! -f $SET ]] || jq -r '.app.version // empty' "$SET")
+	if [[ $app ]]; then
+		runtime=$(find "$SHARED/releases" -maxdepth 1 -name "$1.*" | head -1)
+		[[ $runtime ]] || die "$1 is no longer on this PC to try it with the app"
+		"$RELEASES/.pair/$app/omp-main" --supervisor test-set "$RELEASES/.pair/$app" "$runtime" >&2 || die "$1 does not work with app $app"
+	fi
+	change_set ".omp = \$part[0]" --slurpfile part "$RELEASES/omp-$1-$SYSTEM.tar.xz.json"
 	log "Macs now get $1"
 }
 
@@ -156,13 +180,13 @@ publish() {
 	if blocked "$version"; then log "$version is blocked"; return; fi
 	[[ $version != "$(offered)" ]] || return 0
 	build "$version"
-	offer "$version"
+	with_set offer "$version"
 	state '.history = (.history - [$v] + [$v])[-20:]' --arg v "$version"
 	# Older archives stay as long as a rollback could want them.
 	keep=$(ask ".history - .blocked | .[-$KEEP:][]")
-	for old in "$RELEASES"/omp-*.tar.xz; do
-		old=${old##*/omp-} old=${old%.tar.xz}
-		grep -Fxq "$old" <<< "$keep" || rm -f "$RELEASES/omp-$old.tar.xz"{,.json}
+	for old in "$RELEASES"/omp-*-"$SYSTEM".tar.xz; do
+		old=${old##*/omp-} old=${old%-"$SYSTEM".tar.xz}
+		grep -Fxq "$old" <<< "$keep" || rm -f "$RELEASES/omp-$old-$SYSTEM.tar.xz"{,.json}
 	done
 	# Another version may have been installed here meanwhile, and starting a running service does nothing.
 	[[ $(here) == "$version" ]] || publish
@@ -173,14 +197,13 @@ block() {
 	state '.blocked = (.blocked - [$v] + [$v])' --arg v "$1"
 	log "$1 is blocked"
 	[[ $(offered) == "$1" ]] || return 0
+	# First, so that Macs do not go on taking it if the way back fails.
+	with_set change_set "del(.omp)"
 	local previous
 	previous=$(ask '.history - .blocked | last // empty')
-	if [[ -z $previous ]]; then
-		rm "$MANIFEST"
-		die "no earlier version to go back to; Macs keep $1 until this PC gets a newer one"
-	fi
+	[[ $previous ]] || die "no earlier version to go back to; Macs keep $1 until this PC gets a newer one"
 	build "$previous"
-	offer "$previous"
+	with_set offer "$previous"
 }
 
 status() {

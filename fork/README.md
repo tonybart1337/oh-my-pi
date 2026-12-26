@@ -56,7 +56,7 @@ The install is not rolled back: the fix belongs in the extension.
 ## OMP on Macs
 
 `mac-release` gives the Macs of agents.home their OMP: Bun, this branch's sources and the
-Apple Silicon addon, as one archive with a manifest in
+Apple Silicon addon, as one archive named in the set file `omp-darwin-arm64.json`, beside the Mac app, in
 `~/.local/state/agent-omp-ui/releases/`. The hub serves both, and each Mac checks the archive,
 starts it once and switches. Chats that run keep the version they started with.
 
