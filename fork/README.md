@@ -53,6 +53,9 @@ is not undone: the fix belongs in the extension.
 
 ## Publishing
 
+The signing keys are in the user's KeePass database, which `~/.config/omp-fork.env` names (agents-tools, "Publish releases"). Until
+the user has logged in after a start they cannot be read. A run then ends before it builds, says so once, and the next one goes on.
+
 `omp-release` builds OMP for `linux-x64` and `darwin-arm64` (Bun, this branch's sources and the native addon, as one archive
 for each), runs the gates, and hands the archives to the publisher of agents-tools
 (`~/.local/lib/omp-publisher`, from `crates/omp-ui/package`). That tries the OMP together with the app computers have, signs the set and
@@ -62,7 +65,7 @@ offers it. A part that fails is told once and leaves the last good set in place.
 |---|---|
 | `omp-release publish [VERSION]` | builds, tests and offers that version, or the branch's |
 | `omp-release block VERSION` | no computer runs this version any more; those that have it go back |
-| `omp-release unblock VERSION` | it may be published again |
+| `omp-release SYSTEM unblock VERSION [--offer]` | it may be published again; `--offer` if the set still names it, because every such computer then gets it at once |
 | `omp-release rollback` | blocks the version they get, and offers the one before |
 | `omp-release status` | what they get, what is blocked, and which step fails |
 | `omp-release setup` | installs the script and its service |

@@ -84,6 +84,14 @@ publishing() { [[ -f "$PUBLISHER/publish.sh" ]]; }
 # Whether this PC gets its OMP like every other computer.
 packaged() { [[ -L "$HOME/.local/share/omp/current" ]]; }
 
+# After a start the keys are locked until the user has logged in. A build that cannot be signed then would be made
+# again by the next run, as another version.
+signable() {
+	local reason
+	packaged || return 0
+	reason=$(bash "$PUBLISHER/publish.sh" ready 2>&1 >/dev/null) || die "nothing is published now: $reason"
+}
+
 # No hooks: nothing that upstream put into the repository runs as this user.
 git_() { git -C "$REPO" -c core.hooksPath=/dev/null "$@"; }
 
@@ -265,6 +273,7 @@ cmd_update() {
 		return 0
 	fi
 
+	signable
 	git_ checkout -q --detach "$BRANCH"
 	if [[ "$target" != "$base" ]]; then
 		log "rebasing $BRANCH from $base onto $target"
@@ -369,6 +378,7 @@ cmd_resolve() {
 
 cmd_install() {
 	require_clean
+	signable
 	local id
 	id=$(build_and_install "$(base_tag HEAD)") || die "building $BRANCH failed; still running $(installed_build)"
 	log "installed omp $id"

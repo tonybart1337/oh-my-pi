@@ -3,7 +3,8 @@
 #
 #   omp-release publish [VERSION]    builds that version (default: the branch's), runs its tests, offers it
 #   omp-release block VERSION        no computer runs it any more; the one before returns
-#   omp-release unblock VERSION      it may be published again
+#   omp-release SYSTEM unblock VERSION [--offer]   it may be published again; --offer: also where computers still
+#                                    are told of it, who then get it at once
 #   omp-release rollback             blocks the version they get
 #   omp-release status               what they get, what is blocked, and what fails
 #   omp-release setup                install this script and its service
@@ -181,6 +182,8 @@ publish() {
 	local version=${1:-} system
 	version=${version:-$(newest)}
 	valid "$version"
+	# Before the work, which nobody could sign.
+	step "reading the signing keys" bash "$PUBLISHER/publish.sh" ready || return 1
 	step "OMP for Linux" "$0" linux-x64 build "$version" || return 1
 	step "OMP tests" "$0" linux-x64 gates "$version" || return 1
 	if [[ $SYSTEM != linux-x64 ]]; then step "OMP for Mac" "$0" darwin-arm64 build "$version" || [[ -z $SYSTEM ]] || return 1; fi
@@ -219,13 +222,16 @@ build | gates | offer)
 	;;
 status) bash "$PUBLISHER/publish.sh" status ;;
 setup) setup ;;
-block | unblock | rollback)
+unblock)
+	[[ $SYSTEM ]] || die "unblock needs a system: omp-release linux-x64 unblock VERSION"
+	bash "$PUBLISHER/publish.sh" unblock "$SYSTEM" omp "${2:?usage: omp-release SYSTEM unblock VERSION [--offer]}" "${@:3}"
+	;;
+block | rollback)
 	for system in ${SYSTEM:-linux-x64 darwin-arm64}; do
 		SYSTEM=$system
 		[[ $command == rollback ]] && version=$(offered) || version=${2:?usage: omp-release [SYSTEM] block VERSION}
-		[[ $command != unblock ]] || blocked "$version" || continue
-		[[ -z $version ]] || bash "$PUBLISHER/publish.sh" "${command/rollback/block}" "$system" omp "$version"
+		[[ -z $version ]] || bash "$PUBLISHER/publish.sh" block "$system" omp "$version"
 	done
 	;;
-*) sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+*) sed -n '2,17s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac
