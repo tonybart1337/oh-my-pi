@@ -60,6 +60,8 @@ declare module "@oh-my-pi/pi-agent-core" {
 		/** The session's open approvals, so a tool's own prompt (an eval prelude's) can be answered by an extension. */
 		approvalBroker?: ApprovalBroker;
 		toolSecrets?: ToolSecretBoundary;
+		/** Whether nobody can answer `question` now, since a clock started the turn; then it must not be asked. */
+		nobodyThere?: (question: string) => boolean;
 	}
 }
 
@@ -76,6 +78,8 @@ export class ToolContextStore {
 		private readonly getBaseContext: () => ToolBaseContext,
 		/** Runs each dialog a tool opens (`ask`, eval prelude approvals, computer control) as a wait for the user. */
 		private readonly trackUserWait?: UserWaitTracker,
+		/** Whether nobody is there to answer one now, so that it closes at once. */
+		private readonly nobodyThere?: (dialog: string) => boolean,
 	) {}
 
 	/** `primarySessionToolCall` marks calls of the session's own agent loop, not its advisors or side loops. */
@@ -84,6 +88,7 @@ export class ToolContextStore {
 			...this.getBaseContext(),
 			ui: this.#uiContext,
 			hasUI: this.#hasUI,
+			nobodyThere: this.nobodyThere,
 			toolNames: this.#toolNames,
 			toolCall,
 			primarySessionToolCall,
@@ -93,7 +98,9 @@ export class ToolContextStore {
 	}
 
 	setUIContext(uiContext: ExtensionUIContext, hasUI: boolean): void {
-		this.#uiContext = this.trackUserWait ? trackUserWaits(uiContext, this.trackUserWait) : uiContext;
+		this.#uiContext = this.trackUserWait
+			? trackUserWaits(uiContext, this.trackUserWait, this.nobodyThere)
+			: uiContext;
 		this.#hasUI = hasUI;
 	}
 

@@ -14,6 +14,7 @@ import {
 	type ResolveDetails,
 	type ResolveInvocation,
 } from "./details/resolve";
+import { NOBODY_THERE } from "../session/by-clock";
 import { earlierCalls, everyCall } from "./earlier-calls";
 import { createReportIssueTool, isAutoQaEnabled } from "./report-tool-issue";
 import { toolCommandCallName, toolCommandDispatches } from "./tool-commands";
@@ -238,6 +239,11 @@ export function specialToolCommands(session: ToolSession): Tool[] {
 				throw new ToolError(
 					`No plan is awaiting approval — \`${PROPOSE_COMMAND_NAME}\` only accepts a plan title while plan mode is active.`,
 				);
+			}
+			if (context?.nobodyThere?.("propose")) {
+				return {
+					content: [{ type: "text", text: `The plan was not approved, and plan mode stays on. ${NOBODY_THERE}` }],
+				};
 			}
 			// Plan mode needs the verdict as the calling run's own result: a run backgrounded while the user
 			// decides ends the turn undecided, and the agent proposes again (#21296).

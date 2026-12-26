@@ -610,8 +610,8 @@ export interface PromptOptions {
 	userInitiated?: boolean;
 	/** Explicit billing/initiator attribution. */
 	attribution?: MessageAttribution;
-	/** Nobody typed it just now: it was due. Marks the user message, wherever it waits or moves. */
-	byClock?: boolean;
+	/** Nobody typed it just now: it was due. Marks the user message, wherever it waits or moves, with its id if it has one. */
+	byClock?: string | boolean;
 	/** Skip pre-send compaction checks for this prompt. */
 	skipCompactionCheck?: boolean;
 	/** Delegator's open-endedness description (task tool `solutionSpace`); replaces the prompt as `auto` thinking classification input. */
@@ -713,7 +713,7 @@ export interface SendUserMessageOptions {
 	/** Explicit billing/initiator attribution. */
 	attribution?: MessageAttribution;
 	/** See {@link PromptOptions.byClock}. */
-	byClock?: boolean;
+	byClock?: string | boolean;
 }
 
 /** Result from cycleModel(). */

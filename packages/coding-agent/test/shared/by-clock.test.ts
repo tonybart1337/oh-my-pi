@@ -12,6 +12,7 @@ import type { SessionEntry } from "../../src/session/session-entries";
 import { SessionManager } from "../../src/session/session-manager";
 import { control } from "../../src/shared/controls";
 import { continueWork, Handoff } from "../../src/shared/handoff";
+import { wakeBudget } from "../../src/shared/session-messages";
 import type { OpenSpec } from "../../src/shared/types";
 import { EventBus } from "../../src/utils/event-bus";
 import { createTestSession, disposeTestSessions } from "../helpers/t-agent-session-7";
@@ -51,7 +52,7 @@ function said(entries: readonly SessionEntry[]) {
 		const { content, byClock, attribution } = entry.message;
 		const text =
 			typeof content === "string" ? content : content.map(part => ("text" in part ? part.text : "")).join("");
-		return [[text, byClock === true, attribution]];
+		return [[text, byClock ?? false, attribution]];
 	});
 }
 
@@ -75,10 +76,23 @@ it("marks a job's message, not the user's, whichever was sent first", async () =
 	await settled(session);
 	expect(said(sessionManager.getEntries())).toEqual([
 		["first", false, "user"],
-		["nightly", true, "user"],
+		["nightly", "job-11112222", "user"],
 		["mine", false, "user"],
-		["nightly again", true, "user"],
+		["nightly again", "job-33334444", "user"],
 	]);
+});
+
+it("does not let a job's message lift the limit on chats that wake each other, only the user's", async () => {
+	const { session } = createTestSession({ responses: [answer("a"), answer("b")] });
+	const budget = wakeBudget(session.sessionId);
+	budget.sent("other");
+	while (budget.spend("other"));
+	expect((await send(session, "job-11112222", "nightly")).ok).toBe(true);
+	await settled(session);
+	expect(budget.spend("other")).toBe(false);
+	expect((await send(session, "11112222-3333", "mine")).ok).toBe(true);
+	await settled(session);
+	expect(budget.spend("other")).toBe(true);
 });
 
 it("marks a message an extension sends for a job, idle and at work", async () => {
@@ -124,7 +138,11 @@ it("keeps the mark and the author of messages that wait while the chat moves", a
 	});
 	session.agent.replaceQueues(
 		[],
-		[queued("nightly", { byClock: true }), queued("from an agent", { attribution: "agent" }), queued("mine", {})],
+		[
+			queued("nightly", { byClock: "job-11112222" }),
+			queued("from an agent", { attribution: "agent" }),
+			queued("mine", {}),
+		],
 	);
 	await new Handoff(session, new AgentPauseGate(), () => false).write();
 	const file = sessionManager.getSessionFile();
@@ -141,7 +159,7 @@ it("keeps the mark and the author of messages that wait while the chat moves", a
 	await settled(next.session);
 	expect(said(next.sessionManager.getEntries())).toEqual([
 		["first", false, "user"],
-		["nightly", true, "user"],
+		["nightly", "job-11112222", "user"],
 		["from an agent", false, "agent"],
 		["mine", false, "user"],
 	]);

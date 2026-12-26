@@ -1,0 +1,1 @@
+Nobody is here to answer: a schedule started this turn, not the user. Do not ask again in it. Decide reversible choices yourself. For the rest stop, and say in your final answer what you did, what is missing, and each open question with its options and your recommendation.

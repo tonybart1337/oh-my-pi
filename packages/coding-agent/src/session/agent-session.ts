@@ -457,6 +457,7 @@ import type {
 } from "./agent-session-types";
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
 import { writeArtifact } from "./artifacts";
+import { startedByClock } from "./by-clock";
 import { type PowerAssertionHandle, startPowerAssertion } from "./power-assertion-backend";
 import { renderAttachmentSourceNotice, renderAudioAttachmentSourceNotice } from "./attachment-source-notice";
 import { imageAttachmentSource, tagImageAttachmentSource } from "../utils/image-source";
@@ -2897,7 +2898,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			settings: this.settings,
 			ui: () => {
 				const runner = this.#extensionRunner;
-				return this.#interactivePrompts && runner?.hasUI() ? runner.getUIContext() : undefined;
+				return this.#interactivePrompts && runner?.hasUI() && !startedByClock(this.sessionManager)
+					? runner.getUIContext()
+					: undefined;
 			},
 			notice: message => this.emitNotice("warning", message, "text-tool-calls"),
 		});
@@ -12003,7 +12006,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					role: "user" as const,
 					content: userContent,
 					...(input.richText && { richText: input.richText }),
-					...(options?.byClock && { byClock: true as const }),
+					...(options?.byClock && { byClock: options.byClock }),
 					attribution: promptAttribution,
 					timestamp: submittedAt,
 				};
@@ -13367,7 +13370,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options?: {
 			timestamp?: number;
 			attribution?: MessageAttribution;
-			byClock?: boolean;
+			byClock?: string | boolean;
 			prependMessages?: readonly CustomMessage[];
 			/** Text the caller originally submitted, before slash/custom-command
 			 *  rewriting, prompt-template expansion, or `^model` mention substitution.
@@ -13494,7 +13497,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				role: "user",
 				content,
 				...(richText && { richText }),
-				...(options?.byClock && { byClock: true as const }),
+				...(options?.byClock && { byClock: options.byClock }),
 				attribution,
 				timestamp: timestamp ?? Date.now(),
 			};
@@ -13545,7 +13548,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		timestamp: number,
 		rawText: string,
 		richText?: readonly RichTextPart[],
-		byClock?: boolean,
+		byClock?: string | boolean,
 	): AgentMessage[] {
 		this.#allowQueuedMessageDrainRetry();
 		const userMessage: AgentMessage = {
@@ -13553,7 +13556,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			content,
 			...(richText && { richText }),
 			...(mode === "steer" && { steering: true }),
-			...(byClock && { byClock: true as const }),
+			...(byClock && { byClock }),
 			attribution,
 			timestamp,
 		};
@@ -19896,7 +19899,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		];
 		const keyList = keys.map(key => key.id).join(", ");
 		const runner = this.#extensionRunner;
-		if (!runner?.hasUI() || !this.#interactivePrompts) {
+		if (!runner?.hasUI() || !this.#interactivePrompts || startedByClock(this.sessionManager)) {
 			if (!coordinator.notifiedKeys.has(actions[0].attemptKey)) {
 				coordinator.notifiedKeys.add(actions[0].attemptKey);
 				this.emitNotice(

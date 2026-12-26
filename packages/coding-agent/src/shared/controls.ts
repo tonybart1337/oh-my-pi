@@ -120,6 +120,8 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		available: true,
 		busy: working,
 		prompt: true,
+		/** Scheduled jobs may write here: their messages are marked, and nobody is asked anything in their turns. */
+		byClock: true,
 		paused,
 		...(paused ? { pausedAt: gate.pausedAt } : {}),
 		models: session.modelRegistry.getAvailable().map(({ provider, id, name }) => ({ provider, id, name })),
@@ -287,7 +289,7 @@ async function setModel(session: AgentSession, provider: unknown, id: unknown) {
 }
 
 // Acknowledge admission, not turn completion. Browser text is never interpreted as an extension command.
-async function deliver(session: AgentSession, text: string, queue: boolean, images?: ImageContent[], reached?: () => void, byClock?: boolean) {
+async function deliver(session: AgentSession, text: string, queue: boolean, images?: ImageContent[], reached?: () => void, byClock?: string) {
 	const working = busy(session);
 	const admitted = Promise.withResolvers<void>();
 	let queued = false;
@@ -393,12 +395,13 @@ async function prompt(session: AgentSession, { id, mode, text, images }: Record<
 		await prior;
 		return "Message already delivered.";
 	}
-	const delivery = deliver(session, text, mode === "queue", attached.length ? attached : undefined, undefined, id.startsWith(SCHEDULED_JOB)).then(message => {
+	const byClock = id.startsWith(SCHEDULED_JOB) ? id : undefined;
+	const delivery = deliver(session, text, mode === "queue", attached.length ? attached : undefined, undefined, byClock).then(message => {
 		session.sessionManager.appendCustomEntry(DELIVERY_RECEIPT, id);
 		return message;
 	});
 	seen.set(id, delivery);
-	wakeBudget(session.sessionId).attended();
+	if (!byClock) wakeBudget(session.sessionId).attended();
 	if (seen.size > 256) seen.delete(seen.keys().next().value!);
 	try {
 		return await delivery;

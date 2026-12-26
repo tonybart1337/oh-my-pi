@@ -678,6 +678,7 @@ export class ExtensionRunner {
 		records: () => this.approvalRecords,
 	});
 	#trackUserWait?: UserWaitTracker;
+	#nobodyThere: ((dialog: string) => boolean) | undefined;
 	#errorListeners: Set<ExtensionErrorListener> = new Set();
 	#getModel: () => Model | undefined = () => undefined;
 	#isIdleFn: () => boolean = () => true;
@@ -1131,7 +1132,7 @@ export class ExtensionRunner {
 
 		this.#uiContext =
 			uiContext && this.#trackUserWait
-				? trackUserWaits(uiContext, this.#trackUserWait)
+				? trackUserWaits(uiContext, this.#trackUserWait, this.#nobodyThere)
 				: (uiContext ?? noOpUIContext);
 		this.#ownedUi.clear();
 		this.#mode = mode;
@@ -1267,10 +1268,11 @@ export class ExtensionRunner {
 
 	/**
 	 * Runs each dialog of the UI context the next {@link initialize} receives (tool approvals, extension prompts) as a
-	 * wait for the user.
+	 * wait for the user, or closes it at once where `absent` says that nobody is there.
 	 */
-	setUserWaitTracker(track: UserWaitTracker): void {
+	setUserWaitTracker(track: UserWaitTracker, absent?: (dialog: string) => boolean): void {
 		this.#trackUserWait = track;
+		this.#nobodyThere = absent;
 	}
 
 	/** Waits until the interactive transcript can show the tool call being approved. */

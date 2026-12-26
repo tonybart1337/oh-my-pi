@@ -56,6 +56,7 @@ import askHeadlessForkMessage from "../prompts/tools/ask-headless-fork.md" with 
 import askResultTemplate from "../prompts/tools/ask-result.md" with { type: "text" };
 import askSplitRadioGroupsTemplate from "../prompts/tools/ask-split-radio-groups.md" with { type: "text" };
 import askBooldeckInvalidTemplate from "../prompts/tools/ask-booldeck-invalid.md" with { type: "text" };
+import { NOBODY_THERE } from "../session/by-clock";
 import { renderAttachmentSourceNotice } from "../session/attachment-source-notice";
 import { cfgSpeechEnabled } from "../tts/settings";
 import { vocalizer } from "../tts/vocalizer";
@@ -617,6 +618,9 @@ export class AskTool implements AgentTool<typeof askSchema, AskToolDetails>, Fil
 			};
 		}
 
+		if (context.nobodyThere?.("ask")) {
+			return { content: [{ type: "text", text: NOBODY_THERE }], details: { answers: [] } };
+		}
 		const extensionUi = context.ui;
 
 		// Determine timeout based on settings and plan mode

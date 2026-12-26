@@ -429,6 +429,7 @@ import { createBrowserPrelude } from "./tools/browser/host-prelude";
 import { isMCPToolName, normalizeToolNames, presentationOrder } from "./tools/builtin-names";
 import { createRatchetPrelude } from "./ratchet/prelude-definition";
 import { createArchivePrelude } from "./archive/prelude-definition";
+import { nobodyThere } from "./session/by-clock";
 import { ToolContextStore, type ToolSecretBoundary } from "./tools/context";
 import { isIrcEnabled } from "./irc/messaging";
 import { imageGenTool } from "./tools/image-gen";
@@ -4473,7 +4474,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		);
 		// A dialog waits for the user, not the agent: the session lets the display sleep while one is open.
 		const trackUserWait: UserWaitTracker = dialog => (hasSession ? session.waitForUser(dialog) : dialog());
-		extensionRunner.setUserWaitTracker(trackUserWait);
+		// Outside a turn it is the user who opened it, whatever came last.
+		const absent = (dialog: string) => hasSession && session.isStreaming && nobodyThere(sessionManager, dialog);
+		extensionRunner.setUserWaitTracker(trackUserWait, absent);
 
 		credentialDisabledTarget = extensionRunner;
 		for (const event of startupCredentialDisabledEvents.splice(0)) {
@@ -4551,7 +4554,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			spotlightShape,
 			approvalBroker: extensionRunner.approvalBroker,
 		});
-		const toolContextStore = new ToolContextStore(getSessionContext, trackUserWait);
+		const toolContextStore = new ToolContextStore(getSessionContext, trackUserWait, absent);
 		toolSession.getToolContext = () => toolContextStore.getContext();
 		const setSessionActiveToolNames = (names: Iterable<string>): void => {
 			const snapshot = Array.from(names);

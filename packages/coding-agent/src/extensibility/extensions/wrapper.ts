@@ -1,6 +1,7 @@
 /**
  * Tool wrappers for extensions.
  */
+import { NOBODY_THERE, startedByClock } from "../../session/by-clock";
 import {
 	type AgentTool,
 	type AgentToolContext,
@@ -679,6 +680,9 @@ export class ExtensionToolWrapper<TParameters extends TSchema = TSchema, TDetail
 			const { answer, by } = outcome;
 			if (answer === "deny") {
 				cancelPreflight();
+				if (by === "local" && context && startedByClock(context.sessionManager)) {
+					throw new Error(`Tool "${this.tool.name}" needs the user's approval. ${NOBODY_THERE}`);
+				}
 				throw new Error(`Tool call denied by ${by === "extension" ? "extension" : "user"}: ${this.tool.name}`);
 			}
 			if (answer === "session" && sessionScope) this.runner.grantSessionApproval(sessionScope.key);
