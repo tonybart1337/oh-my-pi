@@ -46,16 +46,31 @@ interface GatewayCatalog {
 	errors?: Array<{ credential: string; message: string }>;
 }
 
-async function discover(origin: string, tenant: string): Promise<GatewayProvider[]> {
+/** Takes the place of a login; a gateway on this computer puts the real one there. */
+const STUB = "stub-gateway-injects-the-real-bearer";
+
+/** Below which path the gateway answers with `credential`: one on another computer keeps it under the profile. */
+function accountPath(profile: string, credential: string, remote: boolean): string {
+	return remote ? `/t/${profile}/account/${credential}` : `/t/${profile}:${credential}`;
+}
+
+async function discover(origin: string, tenant: string, key?: string): Promise<GatewayProvider[]> {
 	const [profile, credential] = tenant.split(":");
-	const url = new URL(`/t/${tenant}/agent/models`, origin);
+	const url = new URL(
+		`${credential ? accountPath(profile, credential, !!key) : `/t/${profile}`}/agent/models`,
+		origin,
+	);
 	if (!credential) url.searchParams.set("harness", "omp");
 	const snapshot = process.env.AGENT_OMP_POOL_GATEWAY ? process.env.AGENTGW_CATALOG : undefined;
 	let catalog: GatewayCatalog;
 	if (snapshot) {
 		catalog = JSON.parse(snapshot);
 	} else {
-		const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(35_000) });
+		const response = await fetch(url, {
+			redirect: "error",
+			signal: AbortSignal.timeout(35_000),
+			headers: key ? { Authorization: `Bearer ${key}` } : {},
+		});
 		if (!response.ok) throw new Error(`${tenant}: gateway returned HTTP ${response.status}`);
 		catalog = (await response.json()) as GatewayCatalog;
 	}
@@ -65,14 +80,13 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 	}
 	for (const provider of catalog.providers) {
 		const route = new URL(provider.basePath, origin);
+		const base = snapshot ? `/t/${profile}` : accountPath(profile, provider.credential, !!key);
 		if (
 			!provider.id.startsWith("agentgw-") ||
 			!provider.credential ||
 			(credential && provider.credential !== credential) ||
 			route.origin !== origin ||
-			!provider.basePath.startsWith("/t/") ||
-			decodeURIComponent(route.pathname.split("/")[2]) !==
-				(snapshot ? profile : `${profile}:${provider.credential}`) ||
+			!`${decodeURIComponent(route.pathname)}/`.startsWith(`${base}/`) ||
 			!["anthropic-messages", "openai-responses", "openai-completions"].includes(provider.api) ||
 			!provider.models.length ||
 			provider.models.some(model => !model.id)
@@ -84,10 +98,14 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 	return catalog.providers;
 }
 
-async function discoverProviders(profile: string, gateway: Gateway): Promise<Map<string, GatewayProvider>> {
+async function discoverProviders(
+	profile: string,
+	gateway: Gateway,
+	key?: string,
+): Promise<Map<string, GatewayProvider>> {
 	const origin = new URL(gateway.url).origin;
 	const tenants = process.env.AGENT_OMP_POOL_GATEWAY ? [profile] : gateway.tenants;
-	const results = await Promise.allSettled(tenants.map(tenant => discover(origin, tenant)));
+	const results = await Promise.allSettled(tenants.map(tenant => discover(origin, tenant, key)));
 	const providers = new Map<string, GatewayProvider>();
 	const errors: string[] = [];
 	for (const result of results) {
@@ -101,10 +119,10 @@ async function discoverProviders(profile: string, gateway: Gateway): Promise<Map
 
 /**
  * Subscription quotas for one gateway credential: OMP's own Claude and Codex parsers, sent only
- * placeholder auth to the credential-scoped gateway, which injects the real bearer. Codex's
+ * `key`, a placeholder or the gateway's own, to the credential-scoped gateway, which injects the real bearer. Codex's
  * fetcher ignores custom base URLs, so its account requests are constrained and rewritten here.
  */
-function gatewayUsage(origin: string, provider: GatewayProvider): UsageProvider | undefined {
+function gatewayUsage(origin: string, provider: GatewayProvider, key: string): UsageProvider | undefined {
 	const native =
 		provider.catalog === "anthropic"
 			? claudeUsageProvider
@@ -122,7 +140,7 @@ function gatewayUsage(origin: string, provider: GatewayProvider): UsageProvider 
 					...params,
 					provider: native.id,
 					baseUrl: undefined,
-					credential: { type: "oauth", accessToken: "stub-gateway-injects-the-real-bearer" },
+					credential: { type: "oauth", accessToken: key },
 				},
 				{
 					...ctx,
@@ -154,7 +172,11 @@ function gatewayUsage(origin: string, provider: GatewayProvider): UsageProvider 
 	};
 }
 
-function gatewayExtension(origin: string, providers: ReadonlyMap<string, GatewayProvider>): ExtensionFactory {
+function gatewayExtension(
+	origin: string,
+	providers: ReadonlyMap<string, GatewayProvider>,
+	key = STUB,
+): ExtensionFactory {
 	// A factory, not bound instances: SDK children rebind it to their own API.
 	return omp => {
 		for (const provider of providers.values()) {
@@ -163,13 +185,10 @@ function gatewayExtension(origin: string, providers: ReadonlyMap<string, Gateway
 				baseUrl: new URL(provider.basePath, origin).href,
 				api,
 				// The gateway injects credentials. Anthropic needs OAuth framing even with a proxy key.
-				apiKey:
-					api === "anthropic-messages"
-						? "sk-ant-oat-stub-gateway-injects-the-real-bearer"
-						: "stub-gateway-injects-the-real-bearer",
+				apiKey: api === "anthropic-messages" ? `sk-ant-oat-${key}` : key,
 				authHeader: true,
 				nativeAuthApis: [api],
-				usage: gatewayUsage(origin, provider),
+				usage: gatewayUsage(origin, provider, key),
 				headers: { "x-harness": "omp" },
 				models: provider.models.map((model): ProviderModelConfig => {
 					const known = getBundledModel(provider.catalog, model.id);
@@ -238,10 +257,12 @@ async function ownModel(agentDir: string, settings: Settings): Promise<Model | u
 export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionResult> {
 	if (!sharedSessionState()) throw new Error("Shared session requires a host scope");
 	const { cwd, agentDir, resume, gateway } = spec;
+	const key = gateway?.keyFile && (await Bun.file(gateway.keyFile).text()).trim();
+	if (key === "") throw new Error(`The gateway key ${gateway?.keyFile} is empty`);
 	// In a shared scope init uses loadIsolated and publishes it only to this root's legacy readers.
 	const [settings, providers] = await Promise.all([
 		Settings.init({ cwd, agentDir, overrides: { "startup.quiet": true } }),
-		gateway && discoverProviders(spec.profile, gateway),
+		gateway && discoverProviders(spec.profile, gateway, key),
 	]);
 	if (providers) {
 		cfgEnabledModels.override(
@@ -268,7 +289,7 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			agentDir,
 			settings,
 			sessionManager: manager,
-			extensions: gateway && providers ? [gatewayExtension(gateway.url, providers)] : [],
+			extensions: gateway && providers ? [gatewayExtension(gateway.url, providers, key)] : [],
 			...(about ? sideChatOptions(about) : undefined),
 			interactivePrompts: true,
 			backgroundLifecycle: "externalHost",

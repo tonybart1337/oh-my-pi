@@ -119,13 +119,15 @@ beforeAll(async () => {
 		fetch(request) {
 			asked.gateway.push(seen(request));
 			if (request.url.includes("/agent/models")) {
-				const [profile] = decodeURIComponent(new URL(request.url).pathname.split("/")[2]).split(":");
+				const [, , tenant, remote] = decodeURIComponent(new URL(request.url).pathname).split("/");
+				const [profile] = tenant.split(":");
+				const keyed = remote === "account" || request.headers.has("authorization");
 				const entry = {
 					id: "agentgw-main",
 					credential: "main",
 					catalog: "openai",
 					api: "openai-completions",
-					basePath: `/t/${profile}:main/v1`,
+					basePath: keyed ? `/t/${profile}/account/main/v1` : `/t/${profile}:main/v1`,
 				};
 				return Response.json({ version: 1, providers: [{ ...entry, models: [{ id: "stub-model" }] }] });
 			}
@@ -215,6 +217,26 @@ it("runs a chat through the gateway as before, and leaves OMP's own login alone"
 	expect(chats(asked.provider)).toEqual([]);
 }, 120_000);
 
+it("runs a chat through the gateway of another computer with its key, held to an account or not", async () => {
+	const keyFile = path.join(dir.path(), "gateway.key");
+	await Bun.write(keyFile, "agw_test\n");
+	for (const [answers, tenant] of ["anna", "anna:main"].entries()) {
+		asked.gateway.length = 0;
+		const launched = launch("personal", { ...throughGateway("personal"), tenants: [tenant], keyFile });
+		const { id, error } = await post("open", launched);
+		expect(error).toBeUndefined();
+		await say("personal", id, `hello ${answers}`, 1);
+		await close(id);
+		expect(asked.gateway[0]).toStartWith(`/t/${tenant.replace(":", "/account/")}/agent/models`);
+		expect(chats(asked.gateway).length).toBeGreaterThan(0);
+		for (const request of asked.gateway) {
+			expect(request).toStartWith("/t/anna/");
+			expect(request).toContain("Bearer agw_test");
+		}
+		expect(chats(asked.gateway)[0]).toStartWith("/t/anna/account/main/v1/");
+	}
+}, 120_000);
+
 it("goes on without the gateway when a profile changes to own logins", async () => {
 	const { id } = await post("open", launch("work", throughGateway("work")));
 	await say("work", id, "hello", 1);
@@ -238,6 +260,11 @@ it("refuses a launch that does not say plainly which of the two it wants", async
 		{ tenants },
 		{ logins: "own", gateway: url, tenants },
 		{ logins: "gateway", gateway: url, tenants },
+		{ gateway: "http://gateway.example", tenants, keyFile: "/key" },
+		{ gateway: "https://gateway.example", tenants },
+		{ gateway: "https://gateway.example", tenants, keyFile: "key" },
+		{ gateway: "https://gateway.example/t", tenants, keyFile: "/key" },
+		{ logins: "own", keyFile: "/key" },
 	]) {
 		expect(await post("open", launch("personal", rest))).toEqual({ error: "Invalid launch profile" });
 	}

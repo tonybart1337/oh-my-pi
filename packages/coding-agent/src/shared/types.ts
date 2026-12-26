@@ -1,6 +1,9 @@
 export interface Gateway {
 	url: string;
+	/** What it knows the profile by; one `<profile>:<account>` for each account the chat is held to. */
 	tenants: string[];
+	/** On another computer: the file with the client key that opens `tenants` there. */
+	keyFile?: string;
 }
 
 export interface OpenSpec {

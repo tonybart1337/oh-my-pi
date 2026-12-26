@@ -66,19 +66,32 @@ function localUrl(value: unknown, protocol: string): value is string {
 	);
 }
 
-/** The gateway to use, or none for a launch that says `logins: "own"`. */
-function gatewayOf({ profile, logins, gateway, tenants }: Record<string, unknown>): Gateway | undefined {
-	if (logins === "own" && gateway === undefined && tenants === undefined && !podGateway) return undefined;
+function webOrigin(value: unknown): value is string {
+	const url = typeof value === "string" ? URL.parse(value) : null;
+	return !!url && url.protocol === "https:" && url.origin === value;
+}
+
+/**
+ * The gateway to use, or none for a launch that says `logins: "own"`. One on another computer comes
+ * with the file of its key, and knows the profile by a name of its own.
+ */
+function gatewayOf({ profile, logins, gateway, tenants, keyFile }: Record<string, unknown>): Gateway | undefined {
+	if (logins === "own" && gateway === undefined && tenants === undefined && keyFile === undefined && !podGateway)
+		return undefined;
+	const remote = keyFile !== undefined;
 	if (
 		logins !== undefined ||
-		!localUrl(gateway, "http:") ||
+		!(localUrl(gateway, "http:") || (remote && webOrigin(gateway))) ||
+		(remote && (typeof keyFile !== "string" || !path.isAbsolute(keyFile) || podGateway)) ||
 		!Array.isArray(tenants) ||
 		!tenants.length ||
-		!tenants.every(t => typeof t === "string" && t.split(":")[0] === profile && /^[\w.-]+(:[\w.-]+)?$/.test(t))
+		!tenants.every(
+			t => typeof t === "string" && (remote || t.split(":")[0] === profile) && /^[\w.-]+(:[\w.-]+)?$/.test(t),
+		)
 	) {
 		throw new Error("Invalid launch profile");
 	}
-	return { url: podGateway ?? gateway, tenants };
+	return { url: podGateway ?? gateway, tenants, ...(remote ? { keyFile } : {}) };
 }
 
 function openSpec(data: Record<string, unknown>): OpenSpec {
@@ -197,7 +210,9 @@ async function open(spec: OpenSpec, cutOff?: CutOff) {
 				publish(id);
 				sessions.set(id, { root, session, room });
 				// The chat is open either way; what it was doing is in its history.
-				await continueWork(session, created, root.gate, cutOff).catch(error => session.emitNotice("error", String(error), "handoff"));
+				await continueWork(session, created, root.gate, cutOff).catch(error =>
+					session.emitNotice("error", String(error), "handoff"),
+				);
 				modesOf(session)?.goOn();
 				return { id };
 			} catch (error) {
@@ -342,7 +357,8 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 			})),
 		};
 	}
-	if (route === "/open") return open(openSpec(data), isRecord(data.cutOff) ? (data.cutOff as unknown as CutOff) : undefined);
+	if (route === "/open")
+		return open(openSpec(data), isRecord(data.cutOff) ? (data.cutOff as unknown as CutOff) : undefined);
 	const id = data.id;
 	if (typeof id !== "string") throw new Error("Missing session id");
 	const live = sessions.get(id);
