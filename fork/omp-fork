@@ -153,6 +153,7 @@ use_repo_bun() {
 	local version
 	[[ -f "$REPO/.bun-version" ]] || return 0
 	version=$(<"$REPO/.bun-version")
+	[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { log ".bun-version is not a version"; return 1; }
 	retry mise install --quiet "bun@$version" || return 1
 	export MISE_BUN_VERSION=$version
 }
@@ -385,14 +386,15 @@ cmd_status() {
 }
 
 cmd_setup() {
-	local units="$HOME/.config/systemd/user"
+	local units="$HOME/.config/systemd/user" new=0
+	[[ -e "$units/omp-fork.timer" ]] || new=1
 	install -Dm 0755 "$REPO/fork/omp-fork" "$HOME/.local/bin/omp-fork"
 	install -Dm 0644 "$REPO/fork/systemd/omp-fork.service" "$units/omp-fork.service"
 	install -Dm 0644 "$REPO/fork/systemd/omp-fork.timer" "$units/omp-fork.timer"
 	systemctl --user daemon-reload
-	systemctl --user enable omp-fork.timer
-	# A running timer keeps its old schedule until restarted.
-	systemctl --user restart omp-fork.timer
+	if ((new)); then systemctl --user enable --now omp-fork.timer
+	# A running timer keeps its old schedule until restarted. One that was stopped stays so.
+	else systemctl --user try-restart omp-fork.timer; fi
 }
 
 main() {

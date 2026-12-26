@@ -7,6 +7,11 @@ root="$HOME/.local/lib/omp-shared"
 install -d -m 700 "$root/releases"
 exec 8>"$root/install.lock"
 flock 8
+# A build may have begun before this PC changed to the package, whose supervisor owns `current` since then.
+if [[ -L $HOME/.local/share/omp/current ]]; then
+	echo 'install-shared: this PC has the OMP package, which updates itself; nothing is installed' >&2
+	exit 1
+fi
 version=$(jq -r .version packages/coding-agent/package.json)
 sha=$(git rev-parse --short=10 HEAD)
 bun=$(mise which bun)
