@@ -1773,6 +1773,8 @@ export interface UserMessage {
 	steering?: boolean;
 	/** The user wrote this input during a live voice call; it does not return the answer to the screen. */
 	duringLiveCall?: true;
+	/** Sent at a set time (a scheduled job, `/schedule`, a loop's next round), so nobody may be there to answer. */
+	byClock?: true;
 	/** True when the provider delivered this steer into the response it was streaming (`response.steer`). Display-only; never sent. */
 	liveSteered?: boolean;
 	/** Timestamp of a client-side history rewrite represented by this message. */

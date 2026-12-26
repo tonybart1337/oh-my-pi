@@ -54,6 +54,8 @@ const COMMANDS: Record<string, { usage: string; description: string; whileBusy: 
 const mutating = new WeakSet<AgentSession>();
 const deliveries = new WeakMap<AgentSession, Map<string, Promise<string>>>();
 const DELIVERY_RECEIPT = "shared-prompt-receipt";
+/** How the ids of messages begin that the server sent for a scheduled job. */
+const SCHEDULED_JOB = "job-";
 
 class ControlError extends Error {}
 
@@ -285,7 +287,7 @@ async function setModel(session: AgentSession, provider: unknown, id: unknown) {
 }
 
 // Acknowledge admission, not turn completion. Browser text is never interpreted as an extension command.
-async function deliver(session: AgentSession, text: string, queue: boolean, images?: ImageContent[], reached?: () => void) {
+async function deliver(session: AgentSession, text: string, queue: boolean, images?: ImageContent[], reached?: () => void, byClock?: boolean) {
 	const working = busy(session);
 	const admitted = Promise.withResolvers<void>();
 	let queued = false;
@@ -297,6 +299,7 @@ async function deliver(session: AgentSession, text: string, queue: boolean, imag
 		onPromptQueued: () => { queued = true; },
 		onPromptAdmitted: admitted.resolve,
 		onPromptReachedAgent: reached,
+		byClock,
 	});
 	try {
 		await Promise.race([admitted.promise, turn]);
@@ -390,7 +393,7 @@ async function prompt(session: AgentSession, { id, mode, text, images }: Record<
 		await prior;
 		return "Message already delivered.";
 	}
-	const delivery = deliver(session, text, mode === "queue", attached.length ? attached : undefined).then(message => {
+	const delivery = deliver(session, text, mode === "queue", attached.length ? attached : undefined, undefined, id.startsWith(SCHEDULED_JOB)).then(message => {
 		session.sessionManager.appendCustomEntry(DELIVERY_RECEIPT, id);
 		return message;
 	});

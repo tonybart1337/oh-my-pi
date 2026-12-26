@@ -48,7 +48,7 @@ export class SessionModes {
 			},
 			onNotice: (level, message) => session.emitNotice(level, message, "loop"),
 			onIterationDropped: () => {},
-			prepare: async prompt => () => session.prompt(prompt, { throwOnDrop: true, expandPromptTemplates: false }),
+			prepare: async prompt => () => session.prompt(prompt, { throwOnDrop: true, expandPromptTemplates: false, byClock: true }),
 		});
 		// A loop owns the next turn; the goal goes on once it ends.
 		this.#goal = new RpcGoalController(session, undefined, () => this.#loop.enabled);

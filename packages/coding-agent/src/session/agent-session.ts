@@ -5436,6 +5436,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const run = this.prompt(scheduled.text, {
 			streamingBehavior: "followUp",
 			userInitiated: true,
+			byClock: true,
 			onPromptAdmitted: () => {
 				taken = true;
 				admitted.resolve();
@@ -11886,6 +11887,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const queued = await this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {
 				timestamp: submittedAt,
 				attribution: promptAttribution,
+				byClock: options?.byClock,
 				prependMessages: prependNotices,
 				rawText: typedText,
 				audios: options?.audios,
@@ -11967,6 +11969,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const queued = await this.#queueUserMessage(expandedText, imagesWithKeptVideos, streamingBehavior, {
 				timestamp: submittedAt,
 				attribution: promptAttribution,
+				byClock: options?.byClock,
 				prependMessages: prependNotices,
 				rawText: typedText,
 				audios: options?.audios,
@@ -12000,6 +12003,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					role: "user" as const,
 					content: userContent,
 					...(input.richText && { richText: input.richText }),
+					...(options?.byClock && { byClock: true as const }),
 					attribution: promptAttribution,
 					timestamp: submittedAt,
 				};
@@ -13363,6 +13367,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options?: {
 			timestamp?: number;
 			attribution?: MessageAttribution;
+			byClock?: boolean;
 			prependMessages?: readonly CustomMessage[];
 			/** Text the caller originally submitted, before slash/custom-command
 			 *  rewriting, prompt-template expansion, or `^model` mention substitution.
@@ -13489,6 +13494,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				role: "user",
 				content,
 				...(richText && { richText }),
+				...(options?.byClock && { byClock: true as const }),
 				attribution,
 				timestamp: timestamp ?? Date.now(),
 			};
@@ -13514,6 +13520,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			timestamp ?? Date.now(),
 			rawText,
 			richText,
+			options?.byClock,
 		);
 		options?.onPromptQueued?.(queued);
 		options?.onPromptAdmitted?.();
@@ -13538,6 +13545,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		timestamp: number,
 		rawText: string,
 		richText?: readonly RichTextPart[],
+		byClock?: boolean,
 	): AgentMessage[] {
 		this.#allowQueuedMessageDrainRetry();
 		const userMessage: AgentMessage = {
@@ -13545,6 +13553,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			content,
 			...(richText && { richText }),
 			...(mode === "steer" && { steering: true }),
+			...(byClock && { byClock: true as const }),
 			attribution,
 			timestamp,
 		};
@@ -14415,6 +14424,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (
 				!(await this.#queueUserMessage(text, images, queueMode, {
 					attribution: options?.attribution,
+					byClock: options?.byClock,
 					rawText: text,
 				}))
 			) {
@@ -14435,6 +14445,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// tool-batch-aborting steer.
 		await this.prompt(text, {
 			attribution: options?.attribution,
+			byClock: options?.byClock,
 			expandPromptTemplates: false,
 			images,
 			streamingBehavior: deliveredAsAside ? "aside" : "steer",

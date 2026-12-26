@@ -225,11 +225,11 @@ async function send(session: AgentSession, message: AgentMessage, streamingBehav
 			{ triggerTurn: true, deliverAs: streamingBehavior },
 		);
 	} else if (message.role === "user") {
-		const { content } = message;
+		const { content, attribution, byClock } = message;
 		const parts = typeof content === "string" ? [] : content;
 		const images = parts.filter(part => part.type === "image");
 		const text = typeof content === "string" ? content : parts.flatMap(part => (part.type === "text" ? [part.text] : [])).join("\n");
-		await session.prompt(text, { images, expandPromptTemplates: false, streamingBehavior });
+		await session.prompt(text, { images, expandPromptTemplates: false, streamingBehavior, attribution, byClock });
 	}
 }
 
