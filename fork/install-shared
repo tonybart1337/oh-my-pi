@@ -48,5 +48,5 @@ if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
 	done
 fi
 printf 'Shared OMP: %s\n' "$release"
-# Macs get the same version. That takes minutes and reports its own failures; nothing here waits for it.
+# Packaged computers get the same version. That takes minutes and reports its own failures; nothing here waits for it.
 systemctl --user start --no-block omp-release.service 2>/dev/null || true

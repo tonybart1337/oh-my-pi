@@ -1,34 +1,32 @@
 #!/usr/bin/env bash
-# omp-release: the OMP runtime for packaged computers, the counterpart of install-shared. Built here for
-# each system and put where the hub serves it; computers follow the set file there.
+# omp-release: builds this branch's OMP for the computers with the OMP package, and offers it to them.
 #
-#   omp-release [SYSTEM] publish        build what this PC runs and give it to them; install-shared starts this
-#   omp-release [SYSTEM] block VERSION  never give it to them; if they have it, they go back
-#   omp-release [SYSTEM] rollback       block the version they have, so they go back to the one before
-#   omp-release [SYSTEM] status         what this PC runs, what they get, and what is blocked
-#   omp-release setup                   install this script and its service
+#   omp-release publish [VERSION]    builds that version (default: the branch's), runs its tests, offers it
+#   omp-release block VERSION        no computer runs it any more; the one before returns
+#   omp-release rollback             blocks the version they get
+#   omp-release status               what they get, what is blocked, and what fails
+#   omp-release setup                install this script and its service
+#   omp-release SYSTEM COMMAND …     the same for linux-x64 or darwin-arm64 alone
 #
-# SYSTEM is darwin-arm64 or linux-x64; both when absent. VERSION is <omp version>-<commit>, as
-# `omp-fork status` prints it.
+# Upstream's scripts and tests run in the publisher's sandbox: without this user's files and keys, and
+# without what is published. Signing comes after, in a program of its own.
 set -euo pipefail
 
 REPO="${OMP_FORK_REPO:-$HOME/projects/open-source/.worktrees/oh-my-pi_fork-stable}"
-SHARED="${OMP_SHARED:-$HOME/.local/lib/omp-shared}"
-RELEASES="${OMP_RELEASES:-$HOME/.local/state/agent-omp-ui/releases}"
-CACHE="${OMP_MAC_CACHE:-$HOME/.cache/omp-mac}"
+BRANCH="${OMP_FORK_BRANCH:-tony/stable}"
+RELEASES="${OMP_RELEASES:-$HOME/.local/state/omp-releases}"
+PARTS="$RELEASES/parts"
+CACHE="${OMP_PUBLISHER_CACHE:-$HOME/.cache/omp-publisher}"
+# From crates/omp-ui/package of agents-tools, which installs it.
+PUBLISHER="${OMP_PUBLISHER:-$HOME/.local/lib/omp-publisher}"
+TREE="$CACHE/omp"
 case ${1:-} in
 darwin-arm64 | linux-x64) SYSTEM=$1; shift ;;
 *) SYSTEM= ;;
 esac
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omp-fork/release-$SYSTEM.json"
-# Names the parts that belong together: {system, published, app, omp, web}. The others are written by
-# crates/omp-ui/package/lib.sh of agents-tools.
-SET="$RELEASES/omp-$SYSTEM.json"
-NOTIFY_TO="${OMP_FORK_NOTIFY_TO:-}"
-KEEP=3
 BAZELISK=1.31.0
-# Bun of that release, bun-darwin-aarch64.zip and bun-linux-x64-baseline.zip, which also runs on older
-# processors. Change all three when this PC gets another Bun.
+# Bun of that release, which OMP runs on there: bun-darwin-aarch64.zip and bun-linux-x64-baseline.zip, which
+# also runs on older processors. Change all three together.
 BUN=1.4.4
 declare -A BUN_SHA=(
 	[darwin-aarch64]=c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510
@@ -44,31 +42,36 @@ SDK=MacOSX27.3.sdk
 log() { printf 'omp-release: %s\n' "$*" >&2; }
 die() { log "$1"; exit 1; }
 
-# state FILTER [jq args]: rewrites {history: [oldest … newest published], blocked: [...]}.
-state() {
-	mkdir -p "${STATE%/*}"
-	[[ -f $STATE ]] || echo '{"history":[],"blocked":[]}' > "$STATE"
-	jq "${@:2}" "$1" "$STATE" > "$STATE.tmp"
-	mv "$STATE.tmp" "$STATE"
+offered() { jq -r '.omp.version // empty' "$RELEASES/public/omp-$SYSTEM.json" 2> /dev/null || true; }
+blocked() { jq -e --arg v "$1" 'any(.blocked[]; .part == "omp" and .version == $v)' "$RELEASES/public/omp-$SYSTEM.json" > /dev/null 2>&1; }
+newest() { echo "$(git -C "$REPO" show "$BRANCH:packages/coding-agent/package.json" | jq -r .version)-$(git -C "$REPO" rev-parse --short=10 "$BRANCH")"; }
+
+# sandbox [--net] DIR COMMAND…: with the tools a build needs, in the versions named here.
+sandbox() {
+	local bun
+	bun=$(< "$TREE/.bun-version")
+	mise install --quiet "bun@$bun" "cmake@$CMAKE" "ninja@$NINJA" "bazelisk@$BAZELISK"
+	SANDBOX_PATH="$(mise where "bun@$bun")/bin:$(dirname "$(mise x "cmake@$CMAKE" -- which cmake)"):$(mise where "ninja@$NINJA"):$(mise where "bazelisk@$BAZELISK")" \
+		bash "$PUBLISHER/sandbox.sh" "$@"
 }
 
-ask() { [[ ! -f $STATE ]] || jq -r "$1" "${@:2}" "$STATE"; }
-blocked() { [[ -n $(ask '.blocked[] | select(. == $v)' --arg v "$1") ]]; }
-offered() { [[ ! -f $SET ]] || jq -r ".omp.version // empty" "$SET"; }
-
-# The version this PC runs: the release directory's name without its random end.
-here() {
-	local name
-	name=$(basename "$(readlink "$SHARED/current")") || die "no shared OMP on this PC"
-	echo "${name%.*}"
+# checkout COMMIT: the sources, installed.
+checkout() {
+	mkdir -p "$CACHE" "$PARTS"
+	git -C "$REPO" cat-file -e "$1^{commit}" 2> /dev/null || die "no commit $1 in $REPO"
+	[[ -e $TREE/.git ]] || git -C "$REPO" worktree add --quiet --force --detach "$TREE" "$1"
+	# Nothing upstream put into the repository runs here.
+	git -C "$TREE" -c core.hooksPath=/dev/null checkout --quiet --force --detach "$1"
+	# The full install also generates the files that are not in git.
+	sandbox --net "$TREE" bun install --frozen-lockfile >&2
 }
 
 valid() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{10}$ ]] || die "not a version: $1"; }
 
-# natives TREE: the native addon for the checked-out commit:
+# natives: the native addon for the checked-out commit:
 # upstream's from npm, or our own build when patches touch native code.
 natives() (
-	cd "$1"
+	cd "$TREE"
 	version=$(jq -r .version packages/natives/package.json)
 	addon=pi_natives.$SYSTEM.node
 	base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
@@ -81,16 +84,13 @@ natives() (
 	fi
 	log "patches touch native code; compiling natives for $SYSTEM"
 	# The build's own cmake steps see only the directories this file names.
-	mkdir -p "$CACHE/tools"
-	ln -sfn "$(mise x "cmake@$CMAKE" -- which cmake)" "$CACHE/tools/cmake"
-	ln -sfn "$(mise x "ninja@$NINJA" -- which ninja)" "$CACHE/tools/ninja"
-	sed -i "s#\"PATH\": \"/usr/local#\"PATH\": \"$CACHE/tools:/usr/local#" MODULE.bazel
+	sed -i "s#\"PATH\": \"/usr/local#\"PATH\": \"$(dirname "$(mise x "cmake@$CMAKE" -- which cmake)"):$(mise where "ninja@$NINJA"):/usr/local#" MODULE.bazel
 	sed -i "s#^_URL = .*#_URL = \"$SDK_URL\"#; s#^_SHA256 = .*#_SHA256 = \"$SDK_SHA\"#; s#^_SDK = .*#_SDK = \"$SDK\"#" \
 		bazel/toolchains/darwin/sdk.bzl
 	# Apple's on-device models need macOS 27 and a Swift that does not run on this distribution.
 	# An empty bridge is upstream's own way to leave them out.
 	printf '#!/bin/sh\n: >"$2"\n' > crates/natives/src/applefm/build-bridge.sh
-	mise x "bazelisk@$BAZELISK" -- bun scripts/bazel-natives.ts "$SYSTEM" -- --jobs=12 --local_resources=memory=14000
+	sandbox --net "$TREE" bun scripts/bazel-natives.ts "$SYSTEM" -- --jobs=12 --local_resources=memory=14000
 )
 
 # own_bun FILE: Bun's own build for the system.
@@ -110,34 +110,21 @@ own_bun() {
 	install -D -m 755 "$cached" "$1"
 }
 
-# build VERSION: writes the archive and its part of the set beside it, unless they are there.
+# build VERSION: writes the archive and its manifest into parts/, unless they are there.
 build() {
-	local version=$1 commit=${1##*-} tree="$CACHE/src" stage archive="omp-$1-$SYSTEM.tar.xz"
-	[[ ! -f $RELEASES/$archive.json ]] || return 0
-	# Shared hosts here run on the global Bun, so that is the one proven with this version.
-	[[ $(bun --version) == "$BUN" ]] || die "this PC runs Bun $(bun --version); pin it in fork/omp-release (BUN, BUN_SHA)"
-	git -C "$REPO" cat-file -e "$commit^{commit}" 2> /dev/null || die "no commit $commit in $REPO"
-	mkdir -p "$CACHE" "$RELEASES"
-	[[ -e $tree/.git ]] || git -C "$REPO" worktree add --quiet --force --detach "$tree" "$commit"
-	git -C "$tree" checkout --quiet --force --detach "$commit"
-	[[ $version == "$(jq -r .version "$tree/packages/coding-agent/package.json")-$commit" ]] || die "$commit is not $version"
-	stage=$(mktemp -d "$RELEASES/.omp.XXXXXX")
+	local version=$1 commit=${1##*-} stage archive="omp-$1-$SYSTEM.tar.xz"
+	[[ ! -f $PARTS/$archive.json ]] || return 0
+	checkout "$commit"
+	[[ $version == "$(jq -r .version "$TREE/packages/coding-agent/package.json")-$commit" ]] || die "$commit is not $version"
+	stage=$(mktemp -d "$CACHE/.omp.XXXXXX")
 	# shellcheck disable=SC2064
 	trap "rm -rf '$stage'" EXIT
-	(
-		cd "$tree"
-		# The full install also generates the files that are not in git.
-		MISE_BUN_VERSION=$(< .bun-version) bun install --frozen-lockfile
-		MISE_BUN_VERSION=$(< .bun-version) natives "$tree"
-	) >&2
+	natives >&2
 	mkdir "$stage/files"
 	rsync -a --exclude=node_modules --exclude=/packages/coding-agent/dist --exclude='pi_natives.*.node' --exclude=/packages/*/test \
-		"$tree"/{packages,assets,patches,package.json,bun.lock,bunfig.toml,tsconfig.json,tsconfig.base.json} "$stage/files/"
-	cp "$tree/packages/natives/native/pi_natives.$SYSTEM.node" "$stage/files/packages/natives/native/"
-	(
-		cd "$stage/files"
-		MISE_BUN_VERSION=$(< "$tree/.bun-version") bun install --frozen-lockfile --production --ignore-scripts --os="${SYSTEM%-*}" --cpu="${SYSTEM#*-}"
-	) >&2
+		"$TREE"/{packages,assets,patches,package.json,bun.lock,bunfig.toml,tsconfig.json,tsconfig.base.json} "$stage/files/"
+	cp "$TREE/packages/natives/native/pi_natives.$SYSTEM.node" "$stage/files/packages/natives/native/"
+	sandbox --net "$stage/files" bun install --frozen-lockfile --production --ignore-scripts --os="${SYSTEM%-*}" --cpu="${SYSTEM#*-}" >&2
 	own_bun "$stage/files/bin/bun"
 	cat > "$stage/files/bin/omp" <<-'EOF'
 	#!/bin/sh
@@ -149,79 +136,41 @@ build() {
 	jq -n --arg version "$version" --arg file "$archive" --arg sha256 "$(sha256sum "$stage/$archive" | cut -d' ' -f1)" \
 		--argjson size "$(stat -c %s "$stage/$archive")" '{$version, $file, $sha256, $size}' > "$stage/manifest"
 	chmod 644 "$stage/$archive" "$stage/manifest"
-	mv "$stage/$archive" "$RELEASES/$archive"
-	mv "$stage/manifest" "$RELEASES/$archive.json"
+	mv "$stage/$archive" "$PARTS/.$archive"
+	mv "$PARTS/.$archive" "$PARTS/$archive"
+	mv "$stage/manifest" "$PARTS/$archive.json"
 	rm -rf "$stage"
 	trap - EXIT
 	log "built $archive"
 }
 
-# with_set COMMAND…: under the lock that the app's releases take too.
-with_set() (
-	exec 7> "$RELEASES/.omp-$SYSTEM.lock"
-	flock 7
-	"$@"
-)
-
-# change_set FILTER [jq args]: what is published later always has a later time.
-change_set() {
-	[[ -f $SET ]] || jq -n --arg system "$SYSTEM" '{$system, published: 0}' > "$SET"
-	jq "${@:2}" "$1 | .published = ([(now | floor), .published + 1] | max)" "$SET" > "$SET.tmp"
-	mv "$SET.tmp" "$SET"
+# gates VERSION: the type check and the tests of what this fork changes most, with the addon built for this PC.
+gates() {
+	local passed="$CACHE/passed"
+	[[ $(cat "$passed" 2> /dev/null) != "$1" ]] || return 0
+	checkout "${1##*-}"
+	tar -xJf "$PARTS/omp-$1-linux-x64.tar.xz" -C "$TREE" ./packages/natives/native/pi_natives.linux-x64.node
+	sandbox "$TREE" sh -c 'cd packages/coding-agent && bun run check:types && bun test test/collab' >&2 || die "$1 fails its tests"
+	echo "$1" > "$passed"
 }
 
-# offer VERSION: they take it at their next look, if it works with the app they have: this PC's build of
-# the same version is started with what that app gives OMP.
-offer() {
-	local app runtime
-	app=$([[ ! -f $SET ]] || jq -r '.app.version // empty' "$SET")
-	if [[ $app ]]; then
-		runtime=$(find "$SHARED/releases" -maxdepth 1 -name "$1.*" | head -1)
-		[[ $runtime ]] || die "$1 is no longer on this PC to try it with the app"
-		"$RELEASES/.pair/$app/omp-main" --supervisor test-set "$RELEASES/.pair/$app" "$runtime" >&2 || die "$1 does not work with app $app"
-	fi
-	change_set ".omp = \$part[0]" --slurpfile part "$RELEASES/omp-$1-$SYSTEM.tar.xz.json"
-	log "$SYSTEM now gets $1"
-}
+offer() { bash "$PUBLISHER/publish.sh" part "$SYSTEM" omp "omp-$1-$SYSTEM.tar.xz"; }
+step() { OMP_STEP_LOG="journalctl --user -u omp-fork -u omp-release" bash "$PUBLISHER/publish.sh" step "$@"; }
 
+# Linux first: its tests and its build are what the Mac's OMP is tried with here.
 publish() {
-	local version keep old
-	version=$(here)
+	local version=${1:-} system failed=0
+	version=${version:-$(newest)}
 	valid "$version"
-	if blocked "$version"; then log "$version is blocked"; return; fi
-	[[ $version != "$(offered)" ]] || return 0
-	build "$version"
-	with_set offer "$version"
-	state '.history = (.history - [$v] + [$v])[-20:]' --arg v "$version"
-	# Older archives stay as long as a rollback could want them.
-	keep=$(ask ".history - .blocked | .[-$KEEP:][]")
-	for old in "$RELEASES"/omp-*-"$SYSTEM".tar.xz; do
-		old=${old##*/omp-} old=${old%-"$SYSTEM".tar.xz}
-		grep -Fxq "$old" <<< "$keep" || rm -f "$RELEASES/omp-$old-$SYSTEM.tar.xz"{,.json}
+	step "OMP for Linux" "$0" linux-x64 build "$version" || return 1
+	step "OMP tests" "$0" linux-x64 gates "$version" || return 1
+	step "OMP for Mac" "$0" darwin-arm64 build "$version" || failed=1
+	for system in linux-x64 darwin-arm64; do
+		[[ -z $SYSTEM || $SYSTEM == "$system" ]] || continue
+		[[ -f $PARTS/omp-$version-$system.tar.xz.json ]] || continue
+		step "offering OMP to $system" "$0" "$system" offer "$version" || failed=1
 	done
-	# Another version may have been installed here meanwhile, and starting a running service does nothing.
-	[[ $(here) == "$version" ]] || publish
-}
-
-block() {
-	valid "$1"
-	state '.blocked = (.blocked - [$v] + [$v])' --arg v "$1"
-	log "$1 is blocked"
-	[[ $(offered) == "$1" ]] || return 0
-	# First, so that computers do not go on taking it if the way back fails.
-	with_set change_set "del(.omp)"
-	local previous
-	previous=$(ask '.history - .blocked | last // empty')
-	[[ $previous ]] || die "no earlier version to go back to; they keep $1 until this PC gets a newer one"
-	build "$previous"
-	with_set offer "$previous"
-}
-
-status() {
-	printf 'this PC:  %s\n' "$(here)"
-	printf '%s: %s\n' "$SYSTEM" "$(offered)"
-	printf 'before:   %s\n' "$(ask '.history | join(" ")')"
-	printf 'blocked:  %s\n' "$(ask '.blocked | join(" ")')"
+	return "$failed"
 }
 
 setup() {
@@ -231,42 +180,33 @@ setup() {
 	systemctl --user daemon-reload
 }
 
-if [[ -z $SYSTEM ]]; then
-	case ${1:-} in
-	setup) setup; exit ;;
-	publish | status | rollback | block)
-		# Both, whatever becomes of the first.
-		failed=0
-		for system in darwin-arm64 linux-x64; do "$0" "$system" "$@" || failed=1; done
-		exit "$failed"
-		;;
-	esac
-fi
-case ${1:-} in
+command=${1:-}
+case $command in
 publish | block | rollback)
-	mkdir -p "$CACHE" "$RELEASES"
+	[[ -f $PUBLISHER/publish.sh ]] || die "no publisher on this PC: crates/omp-ui/package/publish.sh setup of agents-tools"
+	mkdir -p "$CACHE"
 	exec 9> "$CACHE/release.lock"
 	flock 9
 	;;
 esac
-case ${SYSTEM:+${1:-}} in
-publish)
-	# On its own, so that errexit still ends it at the first failure and that failure is reported.
-	set +e
-	(set -e; publish)
-	status=$?
-	if ((status)) && [[ $NOTIFY_TO ]] && command -v agent-notify > /dev/null; then
-		agent-notify send --backend telegram-bot --markdown --to "$NOTIFY_TO" \
-			"*omp-release*: OMP $(here) was not built for $SYSTEM; those computers keep $(offered) (journalctl --user -u omp-release)" > /dev/null
-	fi
-	exit "$status"
+case $command in
+publish) publish "${2:-}" ;;
+# For `publish`, each a step of its own.
+build | gates | offer)
+	[[ $SYSTEM ]] || die "$command needs a system"
+	valid "${2:-}"
+	if [[ $(offered) == "$2" ]]; then exit; fi
+	if blocked "$2"; then log "$2 is blocked for $SYSTEM"; exit; fi
+	"$command" "$2"
 	;;
-status) status ;;
-block) block "${2:?usage: omp-release [SYSTEM] block VERSION}" ;;
-rollback)
-	version=$(offered)
-	[[ $version ]] || die "$SYSTEM has no version yet"
-	block "$version"
+status) bash "$PUBLISHER/publish.sh" status ;;
+setup) setup ;;
+block | rollback)
+	for system in ${SYSTEM:-linux-x64 darwin-arm64}; do
+		SYSTEM=$system
+		[[ $command == rollback ]] && version=$(offered) || version=${2:?usage: omp-release [SYSTEM] block VERSION}
+		[[ -z $version ]] || bash "$PUBLISHER/publish.sh" block "$system" omp "$version"
+	done
 	;;
-*) sed -n '2,14s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+*) sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

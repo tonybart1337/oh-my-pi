@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # omp-fork: keep a locally built omp = latest upstream release + this fork's patches.
-# It installs as `omp-dev`, next to the stock `omp`, which it never touches.
+# With the publisher (crates/omp-ui/package of agents-tools) it publishes that OMP for every computer, this one
+# too, and installs nothing. Until this PC has the OMP package it also installs it here as `omp-dev`.
 #
 #   omp-fork update   rebase the patch branch onto the newest upstream release tag,
-#                     test, build the standalone binary, install it, push the branch
-#   omp-fork install  rebuild and install the branch as it is (no fetch, no rebase)
-#   omp-fork status   installed build, patch series, newest upstream release
+#                     test, publish, push the branch
+#   omp-fork install  test and publish the branch as it is (no fetch, no rebase)
+#   omp-fork status   published build, patch series, newest upstream release
 #   omp-fork setup    install this script and the omp-fork systemd user timer
 #   omp-fork resolve TAG N  (internal) run the conflict-resolving agent for TAG, attempt N
 #
-# The rebase runs on a detached HEAD; the branch only moves after the new binary
-# built, passed its gates, and is installed. Any failure leaves the installed build
-# and the branch untouched and sends a notification. Network steps (git fetch/push,
+# The rebase runs on a detached HEAD; the branch only moves after the new build passed
+# its gates and is offered. Any failure leaves what computers get
+# and the branch untouched and sends a notification, one for as long as it stays the same. Network steps (git fetch/push,
 # npm, bun install) retry with backoff; agent-notify retries on its own, only where
 # a resend cannot duplicate the message. A rebase conflict also starts
 # an agent (up to RESOLVE_ATTEMPTS times per target tag, one per run) in the transient
@@ -27,6 +28,8 @@ BIN="${OMP_FORK_BIN:-$HOME/.local/bin/omp-dev}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omp-fork"
 # The Telegram chat for its messages, from ~/.config/omp-fork.env in the services.
 NOTIFY_TO="${OMP_FORK_NOTIFY_TO:-}"
+RELEASES="${OMP_RELEASES:-$HOME/.local/state/omp-releases}"
+PUBLISHER="${OMP_PUBLISHER:-$HOME/.local/lib/omp-publisher}"
 KEEP_BUILDS=3
 RESOLVE_UNIT=omp-fork-resolve
 # Agent runs per target tag, one per omp-fork run: the 6h timer spacing lets a
@@ -65,12 +68,24 @@ notify() {
 		log "notification failed"
 }
 
+# The timer runs into the same failure again and again; it is told once.
 die() {
-	notify "$1"
+	if [[ "$(cat "$STATE_DIR/failure" 2>/dev/null)" == "$1" ]]; then
+		log "$1"
+	else
+		notify "$1"
+		mkdir -p "$STATE_DIR"
+		printf '%s' "$1" >"$STATE_DIR/failure"
+	fi
 	exit 1
 }
 
-git_() { git -C "$REPO" "$@"; }
+publishing() { [[ -f "$PUBLISHER/publish.sh" ]]; }
+# Whether this PC gets its OMP like every other computer.
+packaged() { [[ -L "$HOME/.local/share/omp/current" ]]; }
+
+# No hooks: nothing that upstream put into the repository runs as this user.
+git_() { git -C "$REPO" -c core.hooksPath=/dev/null "$@"; }
 
 npm_natives_versions() { npm view @oh-my-pi/pi-natives-linux-x64 versions --json 2>/dev/null; }
 
@@ -91,7 +106,13 @@ base_tag() {
 	git_ describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "$1"
 }
 
+# What this PC has, or once it is one computer among others, what all of them get.
 installed_build() {
+	if packaged; then
+		# The oldest: a system that lacks the newest build is not done.
+		jq -rs '[.[].omp.version] | unique | if length == 1 then .[0] else "different versions" end' "$RELEASES"/public/omp-*[4].json 2>/dev/null || true
+		return
+	fi
 	[[ -L "$BIN" ]] || return 0
 	basename "$(dirname "$(readlink "$BIN")")"
 }
@@ -142,6 +163,13 @@ build_and_install() {
 	version=$(jq -r .version "$REPO/packages/coding-agent/package.json")
 	sha=$(git_ rev-parse --short=10 HEAD)
 	id="$version-$sha"
+	if packaged; then
+		"$REPO/fork/omp-release" publish "$id" >&2 || return 1
+		install -m 0755 "$REPO/fork/omp-fork" "$HOME/.local/bin/omp-fork" || return 1
+		install -m 0755 "$REPO/fork/omp-release" "$HOME/.local/bin/omp-release" || return 1
+		printf '%s\n' "$id"
+		return
+	fi
 
 	# Callers run this under `if !`/`||`, where errexit is off: check every step.
 	use_repo_bun >&2 || return 1
@@ -202,6 +230,8 @@ broken_extensions() {
 # Never blocks an install: the fix lives in the extension, not in the fork.
 report_extensions() {
 	local broken
+	# Every computer with the package checks its own.
+	packaged && return 0
 	broken=$(broken_extensions)
 	[[ -z "$broken" ]] && return 0
 	notify "omp $(installed_build) fails to load extensions; fix their imports (moved modules), then reinstall them:
@@ -230,6 +260,7 @@ cmd_update() {
 	fi
 	if [[ "$target" == "$base" && "$(installed_build)" == "$(jq -r .version "$REPO/packages/coding-agent/package.json")-$(git_ rev-parse --short=10 "$BRANCH")" ]]; then
 		log "up to date: $(installed_build) on $base"
+		confirm
 		return 0
 	fi
 
@@ -255,7 +286,15 @@ cmd_update() {
 	else
 		log "installed omp $id"
 	fi
+	confirm
 	report_extensions
+}
+
+# Computers see by the date of the signature that somebody still looks after their releases.
+confirm() {
+	rm -f "$STATE_DIR/failure"
+	publishing || return 0
+	bash "$PUBLISHER/publish.sh" step "signing the releases" bash "$PUBLISHER/publish.sh" confirm >&2 || true
 }
 
 # Hands a conflicting rebase to an agent in a transient unit, so this run (and its
@@ -299,7 +338,7 @@ resolve_prompt() {
 	1. In $REPO, on a detached HEAD exactly like the script: git checkout --detach $BRANCH && git rebase --empty=drop --onto $target $base
 	2. Resolve every conflict by understanding what upstream changed (git log/diff $base..$target on the conflicting files) and what our patch intends. Keep upstream's design and re-express our patch on top of it; never drop a patch's behavior to get a clean merge. Where upstream changed an API our patch relies on, adapt both call sites and tests, and add a test when our behavior now travels a new code path.
 	3. After each resolved commit, and at the end: cd packages/coding-agent && nice -n 19 bun run check:types && nice -n 19 bun test test/collab. All must pass. Also run, as explicit paths, the test files covering what you changed: the tests of each conflicted or adapted source file and of its direct callers, plus any test whose stub or harness implements a type you changed (nice -n 19 bun test <files>). Never run the whole suite (bun test on test/, any --parallel, or chunks of it): it saturates every core for half an hour while Tony works.
-	4. Finish with: git checkout -B $BRANCH && omp-fork update. That builds, installs, and pushes; it must log "installed omp".
+	4. Finish with: git checkout -B $BRANCH && omp-fork update. That tests, builds, publishes, and pushes; it must log "installed omp".
 	5. If upstream changed the fork in a way future rebases should know, add a short dated line to memory/omp-fork.md.
 	6. If omp-fork logs "fails to load extensions", the new build no longer bundles a module an installed extension imports (upstream moved it). Find where it lives now in $REPO/packages, fix the import in the extension's source (agent-omp-ui: ~/projects/agents/tools/crates/omp-ui/native-controls.ts, installed into every omp home's extensions/ as agent-omp-ui-controls.ts), copy it over each installed copy, and leave the source change uncommitted for Tony.
 

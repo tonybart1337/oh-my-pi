@@ -1,5 +1,5 @@
 [Unit]
-Description=Build the OMP this PC runs for packaged computers
+Description=Test and publish this PC's omp fork for computers with the OMP package
 After=network-online.target
 
 [Service]

@@ -28,12 +28,13 @@ export default class Update extends Command {
 		if (flags.plugins) {
 			await pluginCli.runPluginCommand({ action: "upgrade", args: [], flags: flags.check ? { dryRun: true } : {} });
 		} else {
-			// Fork build: omp-fork rebuilds this binary from upstream releases plus the
-			// fork's patches. Upstream's updater would replace it with an unpatched release.
+			// Fork build. Upstream's updater would replace it with an unpatched release. The OMP package
+			// updates itself with everything that belongs to it; elsewhere omp-fork rebuilds this binary.
 			if (flags.canary || flags.stable || flags.force) {
 				throw new CliUsageError("This omp is a fork build; --canary/--stable/--force are not supported");
 			}
-			const command = ["omp-fork", flags.check ? "status" : "update"];
+			const packaged = import.meta.dir.includes("/omp-shared/releases/") && Bun.which("agent-omp-ui") !== null;
+			const command = [packaged ? "agent-omp-ui" : "omp-fork", flags.check ? "status" : "update"];
 			let proc: Bun.Subprocess;
 			try {
 				proc = Bun.spawn(command, { stdio: ["inherit", "inherit", "inherit"] });
