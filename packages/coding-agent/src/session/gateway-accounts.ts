@@ -28,12 +28,9 @@ export function sourceOf(provider: string): string {
 
 /** What `provider`'s gateway must not fall back to: its own accounts only, by the names it knows. */
 export function excludedBeside(settings: Settings, provider: string): string[] {
-	const source = sourceOf(provider);
-	if (source === OWN_SOURCE) return [];
-	return cfgDisabledProviders
-		.get(settings)
-		.filter(id => sourceOf(id) === source)
-		.map(id => gatewayAccount(id)?.split("/").at(-1) ?? "");
+	return excludedAccounts(settings)
+		.filter(account => sourceOf(provider) === sourceOf(gatewayProvider(account)))
+		.map(account => account.slice(account.indexOf("/") + 1));
 }
 
 /** The gateway accounts `disabledProviders` turns off. */

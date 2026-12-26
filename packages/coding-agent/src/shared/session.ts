@@ -87,6 +87,7 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		throw new Error(`Missing gateway model catalog: ${gateways.why()}`);
 	}
 	const several = sources.length > 1;
+	const known = gateways.providers.size;
 	setSources(settings, gateways);
 	const served = gateways.providers.size > 0 || beside;
 	if (served) {
@@ -156,8 +157,9 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 			const wanted = settings.getModelRole("default");
 			// OMP does not know the order of the sources, so its own pick may be from the last one.
 			const picked = several && !resume && !resolveRoleSelection(["default"], settings, usable);
+			const allowed = session.model && gateways.offers(session.model.provider);
 			// Saved selectors use exact lookup and can bypass enabledModels and disabledProviders on resumes.
-			if (picked || !session.model || !usable.includes(session.model) || onExcludedAccount(session)) {
+			if (picked || !allowed || onExcludedAccount(session)) {
 				const id = picked ? wanted && parseModelString(wanted)?.id : session.model?.id;
 				const selected = allowedModel(session, id ? { id } : undefined);
 				if (!selected)
@@ -172,6 +174,7 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 				gateways.register((id, config) => session.modelRegistry.registerProvider(id, config, "sources"));
 				chainSources(settings, session.modelRegistry.getAvailable());
 			};
+			if (gateways.providers.size !== known) gateways.onLate();
 		} else if (!session.model) {
 			throw new Error("This chat has no model to use. Sign in to a provider under Accounts first.");
 		}

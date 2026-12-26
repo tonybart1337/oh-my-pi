@@ -1,6 +1,6 @@
 /** Whole chats on a shared host of their own, against stand-ins for the relay, a model provider and the gateway. */
 import { afterAll, beforeAll, expect, it } from "bun:test";
-import { chmodSync, existsSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { AuthStorage } from "@oh-my-pi/pi-ai";
@@ -311,3 +311,167 @@ it("says to sign in when a chat on own logins has none", async () => {
 	const spec = { ...launch("personal", { sources: [OWN] }), agentDir: home("empty") };
 	expect((await post("open", spec)).error).toContain("Sign in to a provider");
 }, 60_000);
+
+/** Another gateway, with one account `main` that has the same model as everyone's. */
+function otherGateway(name: string) {
+	const state = { asked: [] as string[], refuse: 0, away: undefined as Promise<void> | undefined };
+	const server = Bun.serve({
+		port: 0,
+		hostname: "127.0.0.1",
+		async fetch(request) {
+			state.asked.push(seen(request));
+			await state.away;
+			if (request.url.includes("/agent/models")) {
+				const entry = { id: "agentgw-main", credential: "main", catalog: "openai", api: "openai-completions" };
+				const models = [{ id: "stub-model" }, { id: `only-${name}` }];
+				return Response.json({ version: 1, providers: [{ ...entry, basePath: "/t/me/account/main/v1", models }] });
+			}
+			if (state.refuse) return Response.json({ error: { message: "used up" } }, { status: state.refuse });
+			return completion(`from ${name}`);
+		},
+	});
+	const keyFile = path.join(dir.path(), `${name}.key`);
+	writeFileSync(keyFile, `key-of-${name}`, { mode: 0o600 });
+	const source = { source: name, gateway: `http://127.0.0.1:${server.port}/${name}`, tenants: ["me"], keyFile };
+	return Object.assign(state, { source, [Symbol.dispose]: () => void server.stop(true) });
+}
+
+/** What answered each prompt of a chat. */
+async function answers(name: string, id: string): Promise<string[]> {
+	const lines = Bun.JSONL.parse(await Bun.file(await journal(name, id)).text()) as any[];
+	return lines.flatMap(({ type, message }) =>
+		type === "message" && message.role === "assistant" && message.stopReason === "stop"
+			? [`${message.provider}: ${message.content.map((block: any) => block.text ?? "").join("")}`]
+			: [],
+	);
+}
+
+/** Own logins and `models.yml` with the same model as the gateways, and no default. */
+async function mixedHome(name: string) {
+	await fs.mkdir(home(name), { recursive: true });
+	await Bun.write(
+		path.join(home(name), "models.yml"),
+		`providers:\n  mine:\n    baseUrl: http://127.0.0.1:${provider.port}/mine\n    apiKey: mine-stub-key\n    api: openai-completions\n    models:\n      - id: stub-model\n`,
+	);
+	const chat = (id: string) => ({ sessionId: id, agentHome: home(name) });
+	return {
+		open: (sources: object[], rest = {}) =>
+			post("open", { ...launch("personal", { sources, ...rest }), agentDir: home(name) }),
+		controls: async (id: string) =>
+			((await post("control", { id, request: { ...chat(id), op: "controls" } })) as any).controls,
+		control: (id: string, request: object) =>
+			post("control", { id, request: { ...chat(id), generation: 1, ...request } }),
+	};
+}
+
+it("takes the models of all sources, keeps equal names apart, and goes on in their order when one fails", async () => {
+	using first = otherGateway("first");
+	using second = otherGateway("second");
+	const chat = await mixedHome("several");
+	asked.provider.length = 0;
+	const { id, error } = await chat.open([first.source, OWN, second.source]);
+	expect(error).toBeUndefined();
+	const before = await chat.controls(id);
+	const offered = before.models.map((model: any) => `${model.provider}/${model.id}`);
+	for (const model of ["agentgw-first.main/stub-model", "agentgw-second.main/stub-model", "mine/stub-model"])
+		expect(offered).toContain(model);
+	expect(before.model).toEqual({ provider: "agentgw-first.main", id: "stub-model" });
+	expect(before.accounts).toEqual({
+		list: [
+			{ name: "first/main", allowed: true },
+			{ name: "second/main", allowed: true },
+		],
+		own: false,
+		problems: [],
+	});
+	await say("several", id, "one", 1);
+	first.refuse = 429;
+	await say("several", id, "two", 2);
+	expect(await answers("several", id)).toEqual(["agentgw-first.main: from first", "mine: from the provider"]);
+	expect(chats(second.asked)).toEqual([]);
+	// Each key goes to its own gateway, below its own address.
+	for (const [gateway, other] of [
+		[first, "second"],
+		[second, "first"],
+	] as const) {
+		expect(gateway.asked.length).toBeGreaterThan(0);
+		for (const request of gateway.asked) {
+			expect(request).toStartWith(`/${gateway.source.source}/t/me/`);
+			expect(request).toContain(`key-of-${gateway.source.source}`);
+			expect(request).not.toContain(`key-of-${other}`);
+		}
+	}
+	expect(asked.provider.join()).not.toContain("key-of-");
+	await close(id);
+}, 120_000);
+
+it("tells a gateway only which of its own accounts to leave out", async () => {
+	using first = otherGateway("first");
+	using second = otherGateway("second");
+	const chat = await mixedHome("excluding");
+	const { id } = await chat.open([first.source, second.source]);
+	expect(await chat.control(id, { op: "accounts", excluded: ["second/main"] })).toMatchObject({ ok: true });
+	await say("excluding", id, "one", 1);
+	expect(chats(first.asked)[0]).not.toContain("x-agentgw-exclude");
+	expect(await chat.control(id, { op: "accounts", excluded: ["first/main"] })).toMatchObject({ ok: true });
+	await say("excluding", id, "two", 2);
+	expect(chats(second.asked)[0]).not.toContain("x-agentgw-exclude");
+	expect(await answers("excluding", id)).toEqual([
+		"agentgw-first.main: from first",
+		"agentgw-second.main: from second",
+	]);
+	await close(id);
+}, 60_000);
+
+it("opens without a source that is away, waits for it only once, and takes it back when it answers", async () => {
+	using first = otherGateway("first");
+	using second = otherGateway("second");
+	const chat = await mixedHome("away");
+	const gone = Promise.withResolvers<void>();
+	first.away = gone.promise;
+	const timed = async (sources: object[]) => {
+		const start = Date.now();
+		const { id, error } = await chat.open(sources);
+		expect(error).toBeUndefined();
+		return { id, took: Date.now() - start };
+	};
+	const one = await timed([first.source, second.source]);
+	expect(one.took).toBeLessThan(6_000);
+	expect((await chat.controls(one.id)).accounts.problems).toEqual([
+		{ source: "first", problem: "it has not answered yet" },
+	]);
+	const two = await timed([first.source, second.source, { source: "third", problem: "no such gateway" }]);
+	expect(two.took).toBeLessThan(2_500);
+	await say("away", two.id, "one", 1);
+	expect((await chat.controls(two.id)).accounts.problems.map((entry: any) => entry.source)).toEqual([
+		"third",
+		"first",
+	]);
+	gone.resolve();
+	await until("the first source", async () => (await chat.controls(two.id)).accounts.list.length === 2);
+	const { accounts, model } = await chat.controls(two.id);
+	expect(accounts.problems).toEqual([{ source: "third", problem: "no such gateway" }]);
+	expect(accounts.list.map((entry: any) => entry.name)).toEqual(["first/main", "second/main"]);
+	expect(model.provider).toBe("agentgw-second.main");
+	second.refuse = 401;
+	const toFirst = { op: "model", provider: "agentgw-first.main", modelId: "only-first" };
+	await until("the turn to end", async () => (await chat.control(two.id, toFirst)).ok === true);
+	await say("away", two.id, "two", 2);
+	expect(await answers("away", two.id)).toEqual([
+		"agentgw-second.main: from second",
+		"agentgw-first.main: from first",
+	]);
+	await close(one.id);
+	await close(two.id);
+	// Its last model is gone for good.
+	const resume = await journal("away", two.id);
+	expect((await chat.open([first.source], { resume })).id).toBe(two.id);
+	await close(two.id);
+	second.refuse = 0;
+	expect(await chat.open([second.source, OWN], { resume })).toEqual({ id: two.id });
+	expect((await chat.controls(two.id)).model.provider).toBe("agentgw-second.main");
+	await close(two.id);
+	expect((await chat.open([{ source: "third", problem: "no such gateway" }])).error).toContain(
+		"third: no such gateway",
+	);
+}, 120_000);

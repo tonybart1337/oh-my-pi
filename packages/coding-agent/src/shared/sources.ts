@@ -133,7 +133,7 @@ async function ask(source: Source & { gateway: Gateway }, profile: string): Prom
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** How long the sources that answered wait for the others. */
-const GRACE_MS = 1_000;
+const GRACE_MS = 3_000;
 /** Gateways that took longer than that last time. Nobody waits for them again until they have answered. */
 const slow = new Set<string>();
 
@@ -196,6 +196,12 @@ export class Gateways {
 			for (const provider of this.#found.get(source.name) ?? []) this.providers.set(provider.id, provider);
 		}
 		this.onLate?.();
+	}
+
+	/** May this chat use `provider` now? */
+	offers(provider: string): boolean {
+		if (gatewayAccount(provider)) return this.providers.has(provider);
+		return this.sources.some(({ name }) => name === OWN_SOURCE);
 	}
 
 	/** The problems in one line. */
@@ -297,12 +303,11 @@ function providerConfig(provider: Served): ProviderConfig {
 /** Offers the accounts to a chat. */
 export function gatewayExtension(gateways: Gateways, settings: Settings): ExtensionFactory {
 	const { providers } = gateways;
-	const own = gateways.sources.some(({ name }) => name === OWN_SOURCE);
 	// A factory, not bound instances: SDK children rebind it to their own API.
 	return omp => {
 		gateways.register((id, config) => omp.registerProvider(id, config));
 		omp.on("before_agent_start", (_event, ctx) => {
-			if (!ctx.model || !(providers.has(ctx.model.provider) || (own && !gatewayAccount(ctx.model.provider))))
+			if (!ctx.model || !gateways.offers(ctx.model.provider))
 				throw new Error(
 					ctx.model && gatewayAccount(ctx.model.provider)
 						? `${ctx.model.provider} is not among this chat's accounts now${gateways.problems.size ? ` (${gateways.why()})` : ""}; choose another model`

@@ -213,5 +213,11 @@ describe("the accounts a chat may use", () => {
 			{ a: "b", "x-agentgw-exclude": "sly,codex" },
 			undefined,
 		]);
+		// Another gateway hears of its own accounts only, by the names it has for them.
+		cfgDisabledProviders.override(settings, ["agentgw-sly", "agentgw-home.max", "agentgw-office.sly", "openai"]);
+		stream(on("home.main", opus), context, {});
+		stream(on("main", opus), context, {});
+		stream(on("cafe.main", opus), context, {});
+		expect(sent.slice(-3).map(options => options.headers?.["x-agentgw-exclude"])).toEqual(["max", "sly", undefined]);
 	});
 });

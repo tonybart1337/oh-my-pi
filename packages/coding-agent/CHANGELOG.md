@@ -9,8 +9,9 @@
 - Writing to `session://<id>` messages that chat's main agent, in any folder or profile, waking it when it sleeps; the message is marked as another agent's and the reply comes back the same way
 - `session://<id>/<Agent>` reads one of a chat's subagents, and reads of a chat name the ones it has; `?turns=3-5` works like `?turns=3,5`
 - Clients of the shared host can send work to the background (`/tan`) or schedule it (`/schedule`), and start, pause, resume and stop goals, loops, plan mode and precise mode; a running goal or loop goes on after a rolling upgrade and waits, paused, after any other restart
-- The shared host can open chats on OMP's own logins and `models.yml`, without a gateway (`logins: "own"`), and its clients can list, add, renew and remove those logins
-- The shared host can open chats through a model gateway on another computer, with the client key of one of its profiles (`keyFile`)
+- The shared host can open chats on OMP's own logins and `models.yml`, without a gateway (source `own`), and its clients can list, add, renew and remove those logins
+- The shared host can open chats through model gateways on other computers, with the client key of one of their profiles
+- A chat of the shared host can have several sources of models in one list (`sources`): gateways and OMP's own logins. The next one takes over when one fails, and one that is away does not hold up the others
 - Collab host listings report `awaitingWork`: the turn ended, but a background job or subagent will resume the session
 - Shared terminals now use OMP's interactive welcome, composer, status bar, formatted messages and tool cards.
 - Dedicated profile runtimes reject sessions from other profiles. Kubernetes hosts use the profile's gateway bindings and private relay.
