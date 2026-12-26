@@ -40,9 +40,9 @@ export function fromSources(settings: Settings, models: readonly Model[]): Model
 }
 
 /**
- * Has the next sources take over, in their order, when a whole source fails: the same model there. Within
- * a gateway, the gateway itself goes on to the next account. What the profile says about a model or
- * provider itself comes first.
+ * Has the other sources take over, in the order of the list, when a whole source fails: the same model
+ * there. That holds for a source picked by hand too, wherever it stands. Within a gateway, the gateway
+ * itself goes on to the next account. What the profile says about a model or provider itself comes first.
  */
 export function chainSources(settings: Settings, models: readonly Model[]): void {
 	if (sourcesOf(settings).sources.length < 2) return;
@@ -51,7 +51,7 @@ export function chainSources(settings: Settings, models: readonly Model[]): void
 	const providers = Array.from(new Set(fromSources(settings, models).map(model => model.provider)));
 	const chains: RetryFallbackChains = {};
 	for (const provider of providers) {
-		const next = providers.filter(other => rank(other) > rank(provider)).map(other => `${other}/*`);
+		const next = providers.filter(other => rank(other) !== rank(provider)).map(other => `${other}/*`);
 		if (next.length) chains[`${provider}/*`] = [...next, ...(own.default ?? [])];
 	}
 	const all = { ...chains, ...own };

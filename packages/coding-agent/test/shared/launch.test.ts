@@ -328,6 +328,9 @@ function otherGateway(name: string) {
 		async fetch(request) {
 			state.asked.push(seen(request));
 			await state.away;
+			if (!request.headers.get("authorization")?.includes(`key-of-${name}`))
+				return new Response(null, { status: 401 });
+			if (state.redirect && request.url.includes("/agent/models")) return Response.redirect(state.redirect, 307);
 			if (request.url.includes("/agent/models")) {
 				const entry = { id: "agentgw-main", credential: "main", catalog: "openai", api: "openai-completions" };
 				const models = [{ id: "stub-model" }, { id: `only-${name}` }];
@@ -523,4 +526,34 @@ it("sends a chat nowhere else when a gateway redirects it", async () => {
 	expect(chats(first.asked).length).toBeGreaterThan(0);
 	expect(taken.asked).toEqual([]);
 	await close(id);
+}, 60_000);
+
+it("goes on from a source picked by hand with the others in their order, and says who does not answer", async () => {
+	using first = otherGateway("first");
+	using second = otherGateway("second");
+	using third = otherGateway("third");
+	const chat = await mixedHome("picked");
+	const { id } = await chat.open([first.source, second.source, third.source]);
+	expect(await chat.control(id, { op: "model", provider: "agentgw-third.main", modelId: "stub-model" })).toMatchObject(
+		{ ok: true },
+	);
+	await say("picked", id, "one", 1);
+	third[Symbol.dispose]();
+	first.refuse = 429;
+	const start = Date.now();
+	await say("picked", id, "two", 2);
+	expect(Date.now() - start).toBeLessThan(5_000);
+	expect(await answers("picked", id)).toEqual(["agentgw-third.main: from third", "agentgw-second.main: from second"]);
+	expect(chats(first.asked).length).toBeGreaterThan(0);
+	await close(id);
+	second.redirect = "http://127.0.0.1:9/";
+	await Bun.write(first.source.keyFile, "wrong");
+	const next = await chat.open([first.source, second.source, third.source, OWN]);
+	const { problems } = (await chat.controls(next.id)).accounts;
+	expect(Object.fromEntries(problems.map((entry: any) => [entry.source, entry.problem]))).toEqual({
+		first: `the gateway at ${first.source.gateway} does not accept the key in ${first.source.keyFile}`,
+		second: `the gateway at ${second.source.gateway} answers with a redirect; its address is not right`,
+		third: `the gateway at ${third.source.gateway} does not answer`,
+	});
+	await close(next.id);
 }, 60_000);

@@ -70,7 +70,7 @@ function refuseRedirects(gateway: Gateway): void {
 		const guarded = (input: string | URL | Request, init?: RequestInit) => {
 			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 			const ours = Array.from(addresses).some(address => url.startsWith(address));
-			return send(input, ours ? { ...init, redirect: "error" } : init);
+			return send(input, ours && init?.redirect !== "manual" ? { ...init, redirect: "error" } : init);
 		};
 		globalThis.fetch = Object.assign(guarded, send);
 	}
@@ -107,13 +107,18 @@ async function discover(
 		catalog = JSON.parse(snapshot);
 	} else {
 		const response = await fetch(url, {
-			redirect: "error",
+			redirect: "manual",
 			signal: AbortSignal.timeout(35_000),
 			headers: key ? { Authorization: `Bearer ${key}` } : {},
+		}).catch(() => {
+			throw new Error(`the gateway at ${gateway.url} does not answer`);
 		});
+		if (response.status >= 300 && response.status < 400)
+			throw new Error(`the gateway at ${gateway.url} answers with a redirect; its address is not right`);
 		if (key && response.status === 404)
 			throw new Error(`${tenant}: there is no account to run this chat on yet; add one in Settings, under Accounts`);
-		if (key && response.status === 401) throw new Error(`${tenant}: the gateway does not accept the key`);
+		if (key && (response.status === 401 || response.status === 403))
+			throw new Error(`the gateway at ${gateway.url} does not accept the key in ${gateway.keyFile}`);
 		if (!response.ok) throw new Error(`${tenant}: gateway returned HTTP ${response.status}`);
 		catalog = (await response.json()) as GatewayCatalog;
 	}
@@ -168,7 +173,7 @@ async function ask(source: Source & { gateway: Gateway }, profile: string): Prom
 	const results = await Promise.allSettled(tenants.map(tenant => discover(source, tenant, key)));
 	const found = results.flatMap(result => (result.status === "fulfilled" ? result.value : []));
 	const errors = results.flatMap(result => (result.status === "rejected" ? [reason(result.reason)] : []));
-	if (!found.length) throw new Error(errors.join("; "));
+	if (!found.length) throw new Error(Array.from(new Set(errors)).join("; "));
 	if (errors.length) logger.warn("Gateway discovery incomplete", { source: name, errors });
 	return found;
 }
