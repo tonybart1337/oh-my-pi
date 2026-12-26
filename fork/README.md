@@ -62,12 +62,15 @@ starts it once and switches. Chats that run keep the version they started with.
 
 | Command | Effect |
 |---|---|
-| `mac-release auto` | what the hourly timer runs: promotes the version this PC has run for 24 hours |
-| `mac-release promote [VERSION]` | gives Macs this version now (default: the one this PC runs) |
+| `mac-release publish` | builds the version this PC runs and gives it to Macs |
 | `mac-release block VERSION` | never give this version to Macs; those that have it go back |
 | `mac-release rollback` | blocks the version Macs have, so they go back to the one before |
 | `mac-release status` | what this PC runs, what Macs get, and what is blocked |
-| `mac-release setup` | installs the script and its timer |
+| `mac-release setup` | installs the script and its service |
+
+`install-shared` starts `publish` as the user service `mac-release` after every install here and does
+not wait for it. If it fails, this PC keeps its new version, Macs keep their old one, and Telegram says so.
+A Mac that cannot start a version goes on with the one it has and takes the next.
 
 Everything is built on this PC, in a worktree of its own under `~/.cache/omp-mac`. As on
 Linux, the addon comes from npm unless patches touch native code; then upstream's Bazel

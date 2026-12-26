@@ -163,6 +163,7 @@ build_and_install() {
 	cp "$built" "$dest/omp.tmp" && mv -f "$dest/omp.tmp" "$dest/omp" || return 1
 	ln -sfn "$dest/omp" "$BIN.omp-fork-tmp" && mv -Tf "$BIN.omp-fork-tmp" "$BIN" || return 1
 	install -m 0755 "$REPO/fork/omp-fork" "$HOME/.local/bin/omp-fork" || return 1
+	[[ ! -e "$HOME/.local/bin/mac-release" ]] || install -m 0755 "$REPO/fork/mac-release" "$HOME/.local/bin/mac-release" || return 1
 
 	# Running sessions keep their own inode; older builds are only disk space.
 	find "$PREFIX" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn |

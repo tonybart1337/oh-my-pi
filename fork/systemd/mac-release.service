@@ -1,11 +1,11 @@
 [Unit]
-Description=Give Macs the OMP version this PC has run for a day
+Description=Build the OMP this PC runs for Macs
 After=network-online.target
 
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/mac-release auto
+ExecStart=%h/.local/bin/mac-release publish
 TimeoutStartSec=2h
 Nice=15
 IOSchedulingClass=idle
