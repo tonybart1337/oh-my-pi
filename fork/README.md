@@ -1,22 +1,22 @@
 # tonybart1337 omp fork
 
 Branch `tony/stable` = newest upstream release tag + the commits on top of it.
-`omp-fork` keeps a standalone binary built from that branch installed as
-`~/.local/bin/omp-dev` (a symlink into `~/.local/lib/omp-fork/<version>-<sha>/`).
-The stock `omp` is left alone; switching to the fork is a separate, manual decision.
+`omp-fork` tests that branch and publishes it for every computer with the OMP package, this PC included.
+It installs nothing itself. Only while this PC does not have the package yet, it also keeps a standalone binary
+as `~/.local/bin/omp-dev` (a symlink into `~/.local/lib/omp-fork/<version>-<sha>/`) and the shared runtime.
 
 | Command | Effect |
 |---|---|
-| `omp-fork update` | fetch upstream tags; rebase the patches onto the newest `vX.Y.Z` whose natives are on npm (tags upstream never published are skipped; patches already upstream drop out); type-check, run the collab tests, build, install, push `tony/stable` |
-| `omp-fork install` | rebuild and install the branch as it is |
-| `omp-fork status` | installed build, patch series, newest upstream release |
+| `omp-fork update` | fetch upstream tags; rebase the patches onto the newest `vX.Y.Z` whose natives are on npm (tags upstream never published are skipped; patches already upstream drop out); type-check, run the collab tests, build, publish, push `tony/stable` |
+| `omp-fork install` | test and publish the branch as it is |
+| `omp-fork status` | published build, patch series, newest upstream release |
 | `omp-fork setup` | install the script and the `omp-fork` systemd user timer (every 6h) |
 
-`omp-dev update` runs `omp-fork update` (`--check` runs `omp-fork status`), so
-upstream's updater never replaces the patched binary.
+`omp update` gets the newest package (`agent omp-ui update`), or without the package runs `omp-fork update`, so
+upstream's updater never replaces the patched OMP.
 
-Failures (rebase conflict, failed gate, failed build) leave the installed binary and
-the branch untouched and notify via `agent-notify` (Telegram). Network steps (git
+Failures (rebase conflict, failed gate, failed build) leave what computers get and
+the branch untouched and notify via `agent-notify` (Telegram), once for as long as the failure stays the same. Network steps (git
 fetch/push to GitHub, npm, `bun install`, the notification itself) retry up to 5 times
 with doubling waits from 5s before they count as failed.
 
@@ -46,40 +46,34 @@ Native addons come prebuilt from npm (`@oh-my-pi/pi-natives-linux-x64@<version>`
 `packages/natives`, that addon is then compiled locally over its prebuilt one, since the
 build refuses an addon stamped with another version.
 
-After every install, `omp-fork` starts the new build once per omp home
-(`~/.local/share/agent/*/omp-home`, `~/.omp/agent`; rpc mode with stdin closed, so no
-model call) and notifies any `Failed to load extension` it prints. Extensions import
-`@oh-my-pi/*` modules from the binary's bundle, so an upstream release that moves one
-(v19.2.0 moved most of `pi-tui` into `pi-coding-agent`) breaks them silently otherwise.
-The install is not rolled back: the fix belongs in the extension.
+Extensions import `@oh-my-pi/*` modules from the OMP that loads them, so an upstream release that moves one
+(v19.2.0 moved most of `pi-tui` into `pi-coding-agent`) breaks them silently otherwise. Every computer therefore starts
+a new OMP once for each agent home, without a model call, and tells its owner what does not load. The update
+is not undone: the fix belongs in the extension.
 
-## OMP for packaged computers
+## Publishing
 
-`omp-release` gives computers with the OMP package (Macs and Linux) their OMP: Bun, this branch's sources
-and the native addon, as one archive for each system, named in its set file `omp-<system>.json` in
-`~/.local/state/agent-omp-ui/releases/`, beside the app and the web app that belong to it. Each computer
-checks the set, tries it and switches. Chats that run keep the version they started with.
+`omp-release` builds OMP for `linux-x64` and `darwin-arm64` (Bun, this branch's sources and the native addon, as one archive
+for each), runs the gates, and hands the archives to the publisher of agents-tools
+(`~/.local/lib/omp-publisher`, from `crates/omp-ui/package`). That tries the OMP together with the app computers have, signs the set and
+offers it. A part that fails is told once and leaves the last good set in place.
 
 | Command | Effect |
 |---|---|
-| `omp-release publish` | builds the version this PC runs, tries it with the app those computers have, and gives it to them |
-| `omp-release block VERSION` | never give this version to them; those that have it go back |
-| `omp-release rollback` | blocks the version they have, so they go back to the one before |
-| `omp-release status` | what this PC runs, what they get, and what is blocked |
+| `omp-release publish [VERSION]` | builds, tests and offers that version, or the branch's |
+| `omp-release block VERSION` | no computer runs this version any more; those that have it go back |
+| `omp-release rollback` | blocks the version they get, and offers the one before |
+| `omp-release status` | what they get, what is blocked, and which step fails |
 | `omp-release setup` | installs the script and its service |
 
 `darwin-arm64` or `linux-x64` before the command limits it to one system.
 
-`install-shared` starts `publish` as the user service `omp-release` after every install here and does
-not wait for it. If it fails, this PC keeps its new version, the others keep their old one, and Telegram says so.
+Upstream's code (`bun install`, the addon's build, type check, tests) runs only in the publisher's sandbox, on a worktree of its own
+under `~/.cache/omp-publisher`: it sees neither this user's files and keys nor what is published, and has no network except to
+fetch packages. Git runs without the repository's hooks. The agent that resolves a conflict is the exception: it is a chat like any other.
 
-Everything is built on this PC, in a worktree of its own under `~/.cache/omp-mac`. The addon comes from
-npm unless patches touch native code; then upstream's Bazel build makes it, for glibc 2.17 and later on
-Linux. That needs `clang`, Python and mise, and on the Mac leaves out Apple's on-device models. Bun is the same
-version as the global one of this PC, which shared hosts here run on. It is pinned with its checksums in
-`omp-release`: after a Bun update here, change them there, or the next build fails and says so.
-
-Messages go to the Telegram chat `OMP_FORK_NOTIFY_TO` in `~/.config/omp-fork.env`; without it there are none.
+The addon comes from npm unless patches touch native code; then upstream's Bazel build makes it, for glibc 2.17 and later on
+Linux, and on the Mac without Apple's on-device models. Bun is pinned with its checksums in `omp-release`.
 
 ## Adding a patch
 
