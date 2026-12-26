@@ -386,7 +386,9 @@ it("takes the models of all sources, keeps equal names apart, and goes on in the
 	});
 	await say("several", id, "one", 1);
 	first.refuse = 429;
+	const start = Date.now();
 	await say("several", id, "two", 2);
+	expect(Date.now() - start).toBeLessThan(5_000);
 	expect(await answers("several", id)).toEqual(["agentgw-first.main: from first", "mine: from the provider"]);
 	expect(chats(second.asked)).toEqual([]);
 	// Each key goes to its own gateway, below its own address.

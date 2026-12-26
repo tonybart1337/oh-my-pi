@@ -1,5 +1,6 @@
 import { cfgDisabledProviders } from "../config/model-settings";
 import type { Settings } from "../config/settings";
+import { cfgRetryFallbackChains } from "./settings";
 
 const GATEWAY_PROVIDER = "agentgw-";
 
@@ -31,6 +32,11 @@ export function excludedBeside(settings: Settings, provider: string): string[] {
 	return excludedAccounts(settings)
 		.filter(account => sourceOf(provider) === sourceOf(gatewayProvider(account)))
 		.map(account => account.slice(account.indexOf("/") + 1));
+}
+
+/** Whether another source takes over when `provider`'s gateway fails; see `chainSources`. */
+export function hasNextSource(settings: Settings, provider: string): boolean {
+	return !!cfgRetryFallbackChains.get(settings)[`${provider}/*`] && gatewayAccount(provider) !== undefined;
 }
 
 /** The gateway accounts `disabledProviders` turns off. */

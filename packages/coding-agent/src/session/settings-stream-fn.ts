@@ -18,7 +18,7 @@ import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/o
 import { serverSideFallbackModels } from "@oh-my-pi/pi-catalog/compat/server-side-fallback";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
-import { EXCLUDE_HEADER, excludedBeside } from "./gateway-accounts";
+import { EXCLUDE_HEADER, excludedBeside, hasNextSource } from "./gateway-accounts";
 import { type AnthropicSlowModeLanes, anthropicSlowModeLanes } from "./anthropic-slow-mode";
 
 import {
@@ -225,8 +225,11 @@ export function createSettingsAwareStreamFn(
 				: {}),
 			maxTokens,
 			estimatedPromptTokens,
-			// Turn recovery owns Stencil retries and fallback. Never start a fresh transport retry loop per turn retry.
-			maxHttpAttempts: streamOptions?.maxHttpAttempts ?? (model.provider === "stencil" ? 1 : undefined),
+			// Turn recovery owns Stencil retries and fallback, and those of a gateway with another source of
+			// models behind it. Never start a fresh transport retry loop per turn retry.
+			maxHttpAttempts:
+				streamOptions?.maxHttpAttempts ??
+				(model.provider === "stencil" || hasNextSource(settings, model.provider) ? 1 : undefined),
 			preferWebsockets: resolveWebsocketPreference(settings, model, streamOptions?.preferWebsockets),
 			deltaTunnel: streamOptions?.deltaTunnel ?? cfgProvidersDeltaTunnel.get(settings),
 			openrouterVariant: streamOptions?.openrouterVariant ?? openrouterVariant,
