@@ -46,8 +46,8 @@ export function sideChatOptions(about: string): Pick<CreateAgentSessionOptions, 
 }
 
 /** What a side chat starts on: the `smol` role, else the newest Haiku, on the default model's account if that has it. */
-export function sideChatModel({ settings, modelRegistry }: AgentSession): { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
-	const available = modelRegistry.getAvailable().filter(model => gatewayAccount(model.provider));
+export function sideChatModel({ settings, modelRegistry }: AgentSession, gateway: boolean): { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
+	const available = modelRegistry.getAvailable().filter(model => !gateway || gatewayAccount(model.provider));
 	const chosen = resolveRoleSelection(["smol"], settings, available);
 	if (chosen) return chosen;
 	const account = resolveRoleSelection(["default"], settings, available)?.model.provider;

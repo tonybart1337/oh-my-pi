@@ -20,7 +20,7 @@ import { hostSession } from "./hosting";
 import { modesOf } from "./modes";
 import { predictReplies, prediction } from "./prediction";
 import { openSession } from "./session";
-import type { OpenSpec } from "./types";
+import type { Gateway, OpenSpec } from "./types";
 
 function limit(name: string, fallback: number): number {
 	const value = Number(process.env[name] ?? fallback);
@@ -66,8 +66,23 @@ function localUrl(value: unknown, protocol: string): value is string {
 	);
 }
 
+/** The gateway to use, or none for a launch that says `logins: "own"`. */
+function gatewayOf({ profile, logins, gateway, tenants }: Record<string, unknown>): Gateway | undefined {
+	if (logins === "own" && gateway === undefined && tenants === undefined && !podGateway) return undefined;
+	if (
+		logins !== undefined ||
+		!localUrl(gateway, "http:") ||
+		!Array.isArray(tenants) ||
+		!tenants.length ||
+		!tenants.every(t => typeof t === "string" && t.split(":")[0] === profile && /^[\w.-]+(:[\w.-]+)?$/.test(t))
+	) {
+		throw new Error("Invalid launch profile");
+	}
+	return { url: podGateway ?? gateway, tenants };
+}
+
 function openSpec(data: Record<string, unknown>): OpenSpec {
-	const { profile, agentDir, cwd, resume, relay, gateway, tenants, about } = data;
+	const { profile, agentDir, cwd, resume, relay, about } = data;
 	if (
 		typeof profile !== "string" ||
 		!/^[\w.-]{1,128}$/.test(profile) ||
@@ -78,15 +93,11 @@ function openSpec(data: Record<string, unknown>): OpenSpec {
 		!path.isAbsolute(agentDir) ||
 		typeof cwd !== "string" ||
 		!path.isAbsolute(cwd) ||
-		!localUrl(relay, "ws:") ||
-		!localUrl(gateway, "http:") ||
-		!Array.isArray(tenants) ||
-		!tenants.length ||
-		!tenants.every(t => typeof t === "string" && t.split(":")[0] === profile && /^[\w.-]+(:[\w.-]+)?$/.test(t))
+		!localUrl(relay, "ws:")
 	) {
 		throw new Error("Invalid launch profile");
 	}
-	const spec: OpenSpec = { profile, agentDir, cwd, gateway: podGateway ?? gateway, relay, tenants };
+	const spec: OpenSpec = { profile, agentDir, cwd, relay, gateway: gatewayOf(data) };
 	if (resume != null) {
 		if (typeof resume !== "string" || !path.isAbsolute(resume) || !resume.endsWith(".jsonl"))
 			throw new Error("Invalid journal");

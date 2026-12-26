@@ -3,8 +3,10 @@ import { claudeUsageProvider, openaiCodexUsageProvider, type UsageProvider } fro
 import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
-import { logger, sharedSessionState } from "@oh-my-pi/pi-utils";
+import { getModelDbPath, logger, sharedSessionState } from "@oh-my-pi/pi-utils";
 import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../config/model-discovery";
+import { ModelRegistry } from "../config/model-registry";
+import { pickDefaultAvailableModel, resolveAllowedModels, resolveRoleSelection } from "../config/model-resolver";
 import { cfgEnabledModels } from "../config/model-settings";
 import { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderModelConfig } from "../extensibility/extensions/types";
@@ -12,13 +14,19 @@ import { cfgGoalContinuationModes } from "../goals/settings";
 import { RPC_GOAL_CONTINUATION_MODE } from "../modes/rpc/rpc-goal";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
-import { createAgentSession, type CreateAgentSessionResult } from "../sdk";
+import {
+	createAgentSession,
+	type CreateAgentSessionOptions,
+	type CreateAgentSessionResult,
+	discoverAuthStorage,
+	SessionModelRestoreError,
+} from "../sdk";
 import { SessionManager } from "../session/session-manager";
 import { createPersistedSubagentReviverFactory } from "../task/persisted-revive";
 import { cfgTaskAgentIdleTtlMs } from "../task/settings";
 import { allowedModel, followAccounts, onExcludedAccount, restoreAccounts } from "./accounts";
 import { aboutOf, SIDE_CHAT_ENTRY, sideChatModel, sideChatOptions } from "./side-chat";
-import type { OpenSpec } from "./types";
+import type { Gateway, OpenSpec } from "./types";
 
 interface GatewayProvider {
 	id: string;
@@ -76,9 +84,9 @@ async function discover(origin: string, tenant: string): Promise<GatewayProvider
 	return catalog.providers;
 }
 
-async function discoverProviders(spec: OpenSpec): Promise<Map<string, GatewayProvider>> {
-	const origin = new URL(spec.gateway).origin;
-	const tenants = process.env.AGENT_OMP_POOL_GATEWAY ? [spec.profile] : spec.tenants;
+async function discoverProviders(profile: string, gateway: Gateway): Promise<Map<string, GatewayProvider>> {
+	const origin = new URL(gateway.url).origin;
+	const tenants = process.env.AGENT_OMP_POOL_GATEWAY ? [profile] : gateway.tenants;
 	const results = await Promise.allSettled(tenants.map(tenant => discover(origin, tenant)));
 	const providers = new Map<string, GatewayProvider>();
 	const errors: string[] = [];
@@ -213,20 +221,35 @@ function gatewayExtension(origin: string, providers: ReadonlyMap<string, Gateway
 	};
 }
 
+/** What a chat on own logins starts on: the default role's model, else OMP's pick of those available. */
+async function ownModel(agentDir: string, settings: Settings): Promise<Model | undefined> {
+	const storage = await discoverAuthStorage(agentDir, { settings });
+	try {
+		const cacheDbPath = getModelDbPath(agentDir);
+		const registry = new ModelRegistry(storage, path.join(agentDir, "models.yml"), { settings, cacheDbPath });
+		const models = await resolveAllowedModels(registry, settings);
+		return resolveRoleSelection(["default"], settings, models)?.model ?? pickDefaultAvailableModel(models);
+	} finally {
+		storage.close();
+	}
+}
+
 /** Open within the host's session scope; the host owns UI binding and disposal. */
 export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionResult> {
 	if (!sharedSessionState()) throw new Error("Shared session requires a host scope");
-	const { cwd, agentDir, resume } = spec;
+	const { cwd, agentDir, resume, gateway } = spec;
 	// In a shared scope init uses loadIsolated and publishes it only to this root's legacy readers.
 	const [settings, providers] = await Promise.all([
 		Settings.init({ cwd, agentDir, overrides: { "startup.quiet": true } }),
-		discoverProviders(spec),
+		gateway && discoverProviders(spec.profile, gateway),
 	]);
-	cfgEnabledModels.override(
-		settings,
-		Array.from(providers.keys(), id => `${id}/**`),
-	);
-	settings.overrideModelRoles({ web: "web/hosted" });
+	if (providers) {
+		cfgEnabledModels.override(
+			settings,
+			Array.from(providers.keys(), id => `${id}/**`),
+		);
+		settings.overrideModelRoles({ web: "web/hosted" });
+	}
 	// Goals go on by themselves here, as in a terminal; see `modes.ts`.
 	cfgGoalContinuationModes.override(settings, ["interactive", RPC_GOAL_CONTINUATION_MODE]);
 	const manager = resume
@@ -237,20 +260,29 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		if (path.resolve(manager.getCwd()) !== path.resolve(cwd)) {
 			throw new Error("Resume session belongs to a different cwd");
 		}
-		restoreAccounts(settings, manager.getEntriesView());
+		if (providers) restoreAccounts(settings, manager.getEntriesView());
 		if (spec.about) manager.appendCustomEntry(SIDE_CHAT_ENTRY, { about: spec.about.id });
 		const about = aboutOf(manager.getEntriesView());
-		result = await createAgentSession({
+		const options: CreateAgentSessionOptions = {
 			cwd,
 			agentDir,
 			settings,
 			sessionManager: manager,
-			extensions: [gatewayExtension(spec.gateway, providers)],
+			extensions: gateway && providers ? [gatewayExtension(gateway.url, providers)] : [],
 			...(about ? sideChatOptions(about) : undefined),
 			interactivePrompts: true,
 			backgroundLifecycle: "externalHost",
 			autoTitle: true,
-		});
+		};
+		try {
+			result = await createAgentSession(options);
+		} catch (error) {
+			// The login its last model came from is gone, or the profile left the gateway.
+			if (gateway || !(error instanceof SessionModelRestoreError)) throw error;
+			const model = await ownModel(agentDir, settings);
+			if (!model) throw error;
+			result = await createAgentSession({ ...options, model });
+		}
 		const { session } = result;
 		// Brings back subagents an earlier host of this chat had; the lifecycle here is the chat's own.
 		AgentLifecycleManager.global().setPersistedSubagentReviverFactory(
@@ -268,15 +300,19 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 		// Edits to the profile's settings, from the browser or a terminal, reach a chat that is already open.
 		settings.startWatching();
 		session.addDisposer(() => settings.stopWatching());
-		session.addDisposer(followAccounts(session, AgentRegistry.global()));
-		// Saved selectors use exact lookup and can bypass enabledModels and disabledProviders on resumes.
-		if (!session.model || !providers.has(session.model.provider) || onExcludedAccount(session)) {
-			const selected = allowedModel(session);
-			if (!selected) throw new Error(result.modelFallbackMessage ?? "No gateway model available");
-			await session.setModelTemporary(selected);
+		if (providers) {
+			session.addDisposer(followAccounts(session, AgentRegistry.global()));
+			// Saved selectors use exact lookup and can bypass enabledModels and disabledProviders on resumes.
+			if (!session.model || !providers.has(session.model.provider) || onExcludedAccount(session)) {
+				const selected = allowedModel(session);
+				if (!selected) throw new Error(result.modelFallbackMessage ?? "No gateway model available");
+				await session.setModelTemporary(selected);
+			}
+		} else if (!session.model) {
+			throw new Error("This chat has no model to use. Sign in to a provider under Accounts first.");
 		}
 		if (spec.about) {
-			const start = sideChatModel(session);
+			const start = sideChatModel(session, !!gateway);
 			if (start) await session.setModelTemporary(start.model, start.thinkingLevel);
 			if (spec.about.title) await session.setSessionName(`About ${spec.about.title}`, "user");
 		}
