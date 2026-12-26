@@ -20,6 +20,9 @@ MANIFEST="$RELEASES/omp-darwin-arm64.json"
 NOTIFY_TO="${OMP_FORK_NOTIFY_TO:-195550206}"
 KEEP=3
 BAZELISK=1.31.0
+# Bun for Macs, bun-darwin-aarch64.zip of that release. Change both when this PC gets another Bun.
+BUN=1.4.4
+BUN_SHA=c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510
 CMAKE=4.5.2
 NINJA=1.13.2
 # Upstream pins Apple's SDK package by address, and Apple withdraws old ones. This one replaces it.
@@ -79,32 +82,32 @@ natives() (
 	mise x "bazelisk@$BAZELISK" -- bun scripts/bazel-natives.ts darwin-arm64 -- --jobs=12 --local_resources=memory=14000
 )
 
-# mac_bun VERSION FILE: Bun's own macOS build, checked against the checksums of its release.
+# mac_bun FILE: Bun's own macOS build.
 mac_bun() {
-	local cached="$CACHE/bun-$1-darwin-arm64"
+	local cached="$CACHE/bun-$BUN-darwin-arm64"
 	if [[ ! -f $cached ]]; then
-		local url="https://github.com/oven-sh/bun/releases/download/bun-v$1" zip=bun-darwin-aarch64.zip tmp
+		local tmp
 		tmp=$(mktemp -d)
-		curl -fsSL --retry 3 -o "$tmp/$zip" "$url/$zip"
-		curl -fsSL --retry 3 "$url/SHASUMS256.txt" | grep " $zip\$" | (cd "$tmp" && sha256sum -c --quiet)
-		python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("bun-darwin-aarch64/bun"))' "$tmp/$zip" > "$cached.tmp"
+		curl -fsSL --retry 3 -o "$tmp/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/bun-darwin-aarch64.zip"
+		sha256sum -c --quiet <<< "$BUN_SHA  $tmp/bun.zip"
+		python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("bun-darwin-aarch64/bun"))' "$tmp/bun.zip" > "$cached.tmp"
 		mv "$cached.tmp" "$cached"
 		rm -rf "$tmp"
 	fi
-	install -D -m 755 "$cached" "$2"
+	install -D -m 755 "$cached" "$1"
 }
 
 # build VERSION: writes omp-<VERSION>.tar.xz and its manifest beside it, unless they are there.
 build() {
-	local version=$1 commit=${1##*-} tree="$CACHE/src" stage archive="omp-$1.tar.xz" bun
+	local version=$1 commit=${1##*-} tree="$CACHE/src" stage archive="omp-$1.tar.xz"
 	[[ ! -f $RELEASES/$archive.json ]] || return 0
+	# Shared hosts here run on the global Bun, so that is the one proven with this version.
+	[[ $(bun --version) == "$BUN" ]] || die "this PC runs Bun $(bun --version); pin it in fork/mac-release (BUN, BUN_SHA)"
 	git -C "$REPO" cat-file -e "$commit^{commit}" 2> /dev/null || die "no commit $commit in $REPO"
 	mkdir -p "$CACHE" "$RELEASES"
 	[[ -e $tree/.git ]] || git -C "$REPO" worktree add --quiet --force --detach "$tree" "$commit"
 	git -C "$tree" checkout --quiet --force --detach "$commit"
 	[[ $version == "$(jq -r .version "$tree/packages/coding-agent/package.json")-$commit" ]] || die "$commit is not $version"
-	# Shared hosts here run on the global bun, so that is the one proven with this version.
-	bun=$(bun --version)
 	stage=$(mktemp -d "$RELEASES/.omp.XXXXXX")
 	# shellcheck disable=SC2064
 	trap "rm -rf '$stage'" EXIT
@@ -121,7 +124,7 @@ build() {
 		cd "$stage/files"
 		MISE_BUN_VERSION=$(< "$tree/.bun-version") bun install --frozen-lockfile --production --ignore-scripts --os=darwin --cpu=arm64
 	) >&2
-	mac_bun "$bun" "$stage/files/bin/bun"
+	mac_bun "$stage/files/bin/bun"
 	cat > "$stage/files/bin/omp" <<-'EOF'
 	#!/bin/sh
 	release=$(dirname -- "$(dirname -- "$(realpath -- "$0")")")

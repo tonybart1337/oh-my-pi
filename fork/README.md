@@ -75,7 +75,8 @@ A Mac that cannot start a version goes on with the one it has and takes the next
 Everything is built on this PC, in a worktree of its own under `~/.cache/omp-mac`. As on
 Linux, the addon comes from npm unless patches touch native code; then upstream's Bazel
 cross build makes it. That needs `clang`, Python and mise, and leaves out Apple's on-device models.
-Bun is the global one of this PC, since that is the one shared hosts here run on.
+Bun is the same version as the global one of this PC, which shared hosts here run on. It is pinned with
+its checksum in `mac-release`: after a Bun update here, change both there, or the next build fails and says so.
 
 ## Adding a patch
 
