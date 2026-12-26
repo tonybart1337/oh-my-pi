@@ -3741,7 +3741,11 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 		rawOutput.trim().length > 0;
 	// A launch that never held its id writes no `<id>.md` or `<id>.json`: they are the owner's.
 	if (args.artifactsDir && !done.refused && (!args.followUpTurn || hasYield || hasMessageResult)) {
-		const candidatePath = path.join(args.artifactsDir, `${id}.md`);
+		// Beside the journal, which moves with its parent's session.
+		const journal = AgentRegistry.global().get(id)?.sessionFile;
+		const artifactsDir =
+			journal && path.basename(journal) === `${id}.jsonl` ? path.dirname(journal) : args.artifactsDir;
+		const candidatePath = path.join(artifactsDir, `${id}.md`);
 		try {
 			await writeArtifact(candidatePath, rawOutput);
 			outputPath = candidatePath;
@@ -3757,7 +3761,7 @@ async function finalizeRunResult(args: FinalizeRunArgs): Promise<SingleResult> {
 			});
 		}
 		const structured = finalized.structuredOutput;
-		const sidecarPath = path.join(args.artifactsDir, `${id}.json`);
+		const sidecarPath = path.join(artifactsDir, `${id}.json`);
 		if (outputPath && structured && Object.hasOwn(structured, "data")) {
 			try {
 				const serialized = JSON.stringify(structured.data, null, 2);
@@ -5359,6 +5363,8 @@ function createDispatchModelGuard(inputs: DispatchModelGuardInputs): (model: Mod
 function createWarmSubagentReviver(capture: WarmReviveCapture): AgentReviver {
 	return async expectedAgentRef => {
 		const { id } = capture.spec.prompt;
+		// The registry follows a session that moved to another file while this agent was parked.
+		capture.sessionFile = expectedAgentRef.sessionFile ?? capture.sessionFile;
 		const reopened = await SessionManager.open(capture.sessionFile, undefined, capture.sessionStorage, {
 			suppressBreadcrumb: true,
 			throwIfMissing: true,

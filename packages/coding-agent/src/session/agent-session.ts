@@ -4033,8 +4033,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.addDisposer(this.agent.addBeforeModelCallHook(() => this.#tools.reconcileHead()));
 		// Model and thinking changes are committed by the call that sends them, not when they are picked.
 		this.addDisposer(this.agent.addBeforeModelCallHook(() => this.#commitRequestShape()));
-		// A session that moves to another file gets a new id for the same list: no list write tells the todo backend.
-		this.addDisposer(this.sessionManager.onPersistenceNotice(() => this.#mirrorTodoPhases()));
+		this.addDisposer(
+			this.sessionManager.onPersistenceNotice(({ from, to }) => {
+				// A session that moves to another file gets a new id for the same list: no list write tells the todo backend.
+				this.#mirrorTodoPhases();
+				// Its subagents' files moved along.
+				AgentRegistry.global().adoptProjectPaths(to, [
+					{ from, to },
+					{ from: from.slice(0, -".jsonl".length), to: to.slice(0, -".jsonl".length) },
+				]);
+			}),
+		);
 		// A request past the cap mid-run stops the run before it is sent: no turn opens, nothing is billed.
 		// The gate is registered only while a cap is set: any before-model-call gate also turns a user abort
 		// before the next request into a clean stop, which leaves no interrupted turn for `/retry`.
@@ -11633,7 +11642,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					const active = this.#secrets.atom(part.id);
 					parts.push(active?.ephemeral ? active : { type: "secret", id: "", n: part.n, ephemeral: true });
 				} else {
-					const active = sessionId === this.sessionId ? await this.activateNamedSecret(part.id) : undefined;
+					const active = this.#isCurrentSession(sessionId) ? await this.activateNamedSecret(part.id) : undefined;
 					parts.push(active ?? `@s:${part.id}`);
 				}
 			} else {
@@ -11653,12 +11662,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (part.type === "paste") return { ...part, content: this.#authorizeMentions(part.content, sessionId) };
 			if (part.type === "mention") {
 				const prelude = mentionedPrelude(part.url);
-				return !prelude || (sessionId === this.sessionId && this.#switchOnMentionedPrelude(prelude))
+				return !prelude || (this.#isCurrentSession(sessionId) && this.#switchOnMentionedPrelude(prelude))
 					? part
 					: part.url;
 			}
 			if (part.type !== "model") return part;
-			const mention = sessionId === this.sessionId ? this.#modelMentions.register(part.selector) : undefined;
+			const mention = this.#isCurrentSession(sessionId) ? this.#modelMentions.register(part.selector) : undefined;
 			return mention
 				? { type: "model", selector: mention.selector, name: mention.name, agent: mention.agent }
 				: `^${part.selector}`;
@@ -11724,7 +11733,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		let richText: readonly RichTextPart[] | undefined = hasRichText ? parts : undefined;
 		let imageRefs: number[] | undefined;
 		let audioRefs: number[] | undefined;
-		if (user && !options?.deferMentions && sessionId === this.sessionId) {
+		if (user && !options?.deferMentions && this.#isCurrentSession(sessionId)) {
 			const bound = this.#atomRefs.bindSubmission(richText, options?.images, options?.audios);
 			richText = bound.richText;
 			imageRefs = bound.imageRefs;
@@ -13584,6 +13593,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 	}
 
+	/** Whether a message being prepared for `sessionId` still belongs here; a move to another file keeps it. */
+	#isCurrentSession(sessionId: string): boolean {
+		return sessionId === this.sessionId || this.sessionManager.continuesSession(sessionId);
+	}
+
 	async #preparePromptFollowUps(batch: PromptFollowUps): Promise<void> {
 		const sessionId = this.sessionId;
 		await batch.prepare(async draft => {
@@ -13597,7 +13611,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			);
 			const input = await this.#prepareUserInput(expanded.text, expanded.richText, true, { deferMentions: true });
 			const normalized = await this.#normalizeImagesForModel(images);
-			if (sessionId !== this.sessionId) throw new PromptDroppedError();
+			if (!this.#isCurrentSession(sessionId)) throw new PromptDroppedError();
 			return {
 				rawText: this.#providerBoundary.obfuscateText(text) ?? text,
 				modelText: input.model,
@@ -14810,13 +14824,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const authored = input.richText ?? input.prompt;
 		const original =
 			authored === undefined ? undefined : await this.#prepareUserInput(input.prompt ?? "", authored, true);
-		if (sessionId !== this.sessionId) throw new PromptDroppedError();
+		if (!this.#isCurrentSession(sessionId)) throw new PromptDroppedError();
 		const richText = original?.richText;
 		const split = richText ? splitSkillDraft(richText, skill.name, skill.filePath) : undefined;
 		const separate =
 			input.prompt !== undefined && parseSkillInvocation(input.prompt, input.richText)?.args !== input.args;
 		const args = split && !separate ? undefined : await this.#prepareUserInput(input.args, input.argsRichText, true);
-		if (sessionId !== this.sessionId) throw new PromptDroppedError();
+		if (!this.#isCurrentSession(sessionId)) throw new PromptDroppedError();
 		const argsRichText = args?.richText ?? (separate ? undefined : split?.argsRichText);
 		const obfuscator = this.#obfuscator;
 		return renderSkillPromptMessage(

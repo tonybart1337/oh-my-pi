@@ -31,6 +31,7 @@
 
 - Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 - A tool turned off and on again (such as `goal` for a second goal) is announced as available again when the prompt was re-rendered in between; the model kept believing it was gone
+- A session open in two terminals that both wrote it while the omp daemon was away keeps saving in both: the one that does not own it goes on as a separate session with everything so far, instead of "Another writer holds session" on every save
 - The `/pause` sheet closes when the pause gate is released from outside it (an extension or a browser controlling the host), instead of staying open over running agents
 
 ## [19.8.15] - 2026-12-27

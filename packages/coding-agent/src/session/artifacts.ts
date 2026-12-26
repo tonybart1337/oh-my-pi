@@ -59,7 +59,8 @@ export async function writeArtifact(path: string, content: string): Promise<numb
 export interface ArtifactManagerApi {
 	/** Absent for third-party writers that cannot promise a safe move. */
 	readonly projectMoveWriter?: ProjectMoveWriter;
-	adoptProjectPaths?(paths: readonly ProjectPathMove[]): void;
+	/** `ready` settles once the new root holds the old one's files; without it they are there already. */
+	adoptProjectPaths?(paths: readonly ProjectPathMove[], ready?: Promise<void>): void;
 	/** The `local://` root spills live in; may not exist until the first spill is saved. */
 	readonly dir: string;
 	/**
@@ -95,7 +96,7 @@ export class ArtifactManager implements ArtifactManagerApi {
 	#sessionDir: string | null;
 	#dirCreated = false;
 	#initPromise: Promise<void> | null = null;
-	readonly #ready: Promise<void> | undefined;
+	#ready: Promise<void> | undefined;
 
 	/**
 	 * @param dir The `local://` root that holds spill files. Created lazily on first save.
@@ -119,7 +120,11 @@ export class ArtifactManager implements ArtifactManagerApi {
 	}
 
 	/** Rebind in place: nested sessions and published RPC handles keep the same manager. */
-	adoptProjectPaths(paths: readonly ProjectPathMove[]): void {
+	adoptProjectPaths(paths: readonly ProjectPathMove[], ready?: Promise<void>): void {
+		if (ready) {
+			this.#ready = ready;
+			this.#dirCreated = false;
+		}
 		this.#dir = remapMovePath(this.#dir, paths);
 		if (this.#sessionDir) this.#sessionDir = remapMovePath(this.#sessionDir, paths);
 	}

@@ -4,7 +4,12 @@ import { DaemonRejectedError, DaemonRestartingError, probeDaemon } from "../daem
 import { DAEMON_DIR_ENV, DAEMON_TCP_ENV, type DaemonClient, type DaemonTunnel } from "../daemon/protocol";
 import { JsonLineDecoder } from "../mcp/host/contract";
 import type { LeaseReply, LeaseRequest, LeaseWorkerEvent, LeaseWorkerInput } from "./lease-client";
-import { type MoveControl, SESSION_LEASES_CAPABILITY, SESSION_LEASES_KIND } from "./move-control";
+import {
+	type MoveControl,
+	SESSION_LEASES_CAPABILITY,
+	SESSION_LEASES_KIND,
+	type SessionLeaseOwner,
+} from "./move-control";
 
 /** How long a probe that found no usable daemon holds back the next one. */
 const PROBE_RETRY_MS = 1_000;
@@ -33,7 +38,20 @@ function disconnect(error: unknown): void {
 	} satisfies LeaseWorkerEvent);
 }
 
-async function call(request: LeaseRequest): Promise<boolean | boolean[] | null | undefined> {
+/** Whether the daemon names this process as the holder of a session's claim; one too old to say does not. */
+async function ownClaim(client: DaemonClient, key: string): Promise<boolean> {
+	if (!key.startsWith("session:")) return false;
+	try {
+		const ids = [key.slice("session:".length)];
+		const [owner] = await client.call<(SessionLeaseOwner | null)[]>(SESSION_LEASES_KIND, "owners", { ids });
+		return owner?.pid === process.pid;
+	} catch (error) {
+		if (error instanceof DaemonRejectedError) return false;
+		throw error;
+	}
+}
+
+async function call(request: LeaseRequest, posted: boolean): Promise<boolean | boolean[] | null | undefined> {
 	if (lost) throw new Error("Session lease daemon connection was lost");
 	if (!daemon) {
 		if (performance.now() < nextProbeAt) return null;
@@ -73,6 +91,10 @@ async function call(request: LeaseRequest): Promise<boolean | boolean[] | null |
 		}, disconnect);
 	}
 	const result = await daemon.call<unknown>(SESSION_LEASES_KIND, request.method, request.params);
+	// This process's own claim, on a connection the daemon has not seen close yet: ask again later.
+	if (posted && request.method === "claim" && result === false && (await ownClaim(daemon, request.params.key))) {
+		return null;
+	}
 	if (request.method === "release" || request.method === "updateOwner") return undefined;
 	if (request.method === "claim" && typeof result === "boolean") return result;
 	if (
@@ -85,9 +107,9 @@ async function call(request: LeaseRequest): Promise<boolean | boolean[] | null |
 	throw new Error(`Invalid daemon session lease ${request.method} reply`);
 }
 
-async function answer(message: LeaseRequest): Promise<LeaseReply> {
+async function answer(message: LeaseRequest, posted: boolean): Promise<LeaseReply> {
 	try {
-		return { result: await call(message) };
+		return { result: await call(message, posted) };
 	} catch (error) {
 		if (error instanceof DaemonRestartingError) {
 			// The daemon refused this request on its way out (re-exec or shutdown) and granted nothing:
@@ -112,7 +134,7 @@ async function answer(message: LeaseRequest): Promise<LeaseReply> {
 let queue: Promise<void> = Promise.resolve();
 async function serve(message: Extract<LeaseWorkerInput, { type: "request" }>): Promise<void> {
 	Atomics.store(state, 2, 0);
-	replies.postMessage(await answer(message));
+	replies.postMessage(await answer(message, message.posted));
 	Atomics.add(state, 0, 1);
 	Atomics.notify(state, 0);
 	if (message.posted) host.postMessage({ type: "replied" } satisfies LeaseWorkerEvent);

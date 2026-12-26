@@ -1,6 +1,7 @@
 import { hasSessionModelPresetEdits, type SessionModelPreset } from "../config/model-settings";
 import type { Settings } from "../config/settings";
 import { cfgDefaultThinkingLevel } from "./settings";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -165,6 +166,7 @@ import {
 	joinSessionLines,
 	MemorySessionStorage,
 	SessionFileMissingError,
+	SessionLeaseLostError,
 	type SessionLine,
 	type SessionStorage,
 	type SessionStorageWriter,
@@ -236,12 +238,15 @@ function artifactsDirectoryFor(sessionFile: string | undefined): string | null {
  * Copy a session's artifact directory to another session, matching interactive
  * `/fork`. Never overwrites: a destination file written while the copy runs
  * (a session that already moved and kept working) wins over the source's copy.
+ * `linkSpills` shares the spill files instead: each is written once, and what a
+ * command still running adds to one then reaches both sessions.
  * Failures are logged, never thrown.
  */
 export async function copySessionArtifacts(
 	sourceSessionFile: string,
 	destinationSessionFile: string,
 	skip?: ReadonlySet<string>,
+	linkSpills = false,
 ): Promise<void> {
 	// Artifacts sit beside the journal's real name: a session reached through a
 	// symlink keeps them next to the link's target, not next to the link.
@@ -263,6 +268,7 @@ export async function copySessionArtifacts(
 			// EEXIST when another writer (the moved session's artifact manager,
 			// `local://`) creates the directory while the copy is starting.
 			await fs.promises.mkdir(destinationArtifactsDir, { recursive: true });
+			if (linkSpills) await linkSpillFiles(sourceArtifactsDir, destinationArtifactsDir);
 			await fs.promises.cp(sourceArtifactsDir, destinationArtifactsDir, {
 				recursive: true,
 				force: false,
@@ -279,6 +285,21 @@ export async function copySessionArtifacts(
 			});
 		}
 	}
+}
+
+async function linkSpillFiles(sourceArtifactsDir: string, destinationArtifactsDir: string): Promise<void> {
+	const [source, destination] = [sourceArtifactsDir, destinationArtifactsDir].map(dir =>
+		resolveLocalRoot({ getArtifactsDir: () => dir }),
+	);
+	const spills = (await fs.promises.readdir(source).catch(() => [])).filter(
+		name => spillIdOfFileName(name) !== undefined,
+	);
+	if (!spills.length) return;
+	await fs.promises.mkdir(destination, { recursive: true });
+	// The copy takes over whatever cannot be linked.
+	await Promise.allSettled(
+		spills.map(name => fs.promises.link(path.join(source, name), path.join(destination, name))),
+	);
 }
 
 /** The spill id a file `prefix + name` of a session directory carries (`local/<id>.log`), if any. */
@@ -1105,11 +1126,14 @@ export interface SessionClaimHandle {
  * another live process holds the session, and once the claim was given up. `refs` counts
  * `#sessionClaim` plus every unsettled switch handle in `#switchClaims` that shares it, so a
  * nested switch leaving a reloaded session keeps the lease alive across the outer reload's commit.
+ * `lost`: it was taken while no daemon ran, and the daemon has since given the session to another
+ * process that wrote it too.
  */
 interface OwnedSessionClaim {
 	readonly sessionId: string;
 	release: (() => void) | undefined;
 	refs: number;
+	lost?: boolean;
 }
 
 interface SessionManagerStateSnapshot {
@@ -1703,19 +1727,34 @@ export class SessionManager {
 		const current = this.#sessionClaim;
 		if (current?.sessionId === sessionId && current.release) return;
 		SessionManager.#releaseClaimRef(current);
+		const claim: OwnedSessionClaim = { sessionId, release: undefined, refs: 1 };
 		// The storage also checks that the path still holds this session: if
 		// another session was moved onto it, the claim fails and the next write
 		// moves this session to a sibling instead of appending into that journal.
-		this.#sessionClaim = {
-			sessionId,
-			release:
-				this.#storage.claimSession(sessionId, sessionFile, {
-					managed: true,
-					draftCwd: this.#cwd,
-					draftDirectories: this.#additionalDirectories,
-				}) ?? undefined,
-			refs: 1,
-		};
+		claim.release =
+			this.#storage.claimSession(sessionId, sessionFile, {
+				managed: true,
+				draftCwd: this.#cwd,
+				draftDirectories: this.#additionalDirectories,
+				// Heard on the lease connection, outside the scope this session runs in.
+				onLost: AsyncLocalStorage.bind(() => {
+					claim.lost = true;
+					// Not at once: the answer can arrive in the middle of a write.
+					void setImmediate().then(() => this.#leaveLostSession(claim));
+				}),
+			}) ?? undefined;
+		this.#sessionClaim = claim;
+	}
+
+	/**
+	 * Move to a sibling as soon as another process turns out to own the session, rather than on the
+	 * next write: until then two processes show one session. A write, switch or move under way finds
+	 * the lost claim by itself.
+	 */
+	#leaveLostSession(claim: OwnedSessionClaim): void {
+		if (this.#sessionClaim !== claim || this.#atomicEntryBatch || this.#sessionFileRelocating) return;
+		if (this.#moveWriter.frozen) return;
+		this.#rewriteSynchronously();
 	}
 
 	/**
@@ -1729,7 +1768,11 @@ export class SessionManager {
 		if (this.#released || this.#sessionFileRelocating) return false;
 		this.#claimSession();
 		const claim = this.#sessionClaim;
-		return claim !== undefined && claim.sessionId === this.#sessionId && claim.release === undefined;
+		return (
+			claim !== undefined &&
+			claim.sessionId === this.#sessionId &&
+			(claim.release === undefined || claim.lost === true)
+		);
 	}
 
 	/**
@@ -1863,9 +1906,10 @@ export class SessionManager {
 	 * publishes the whole transcript once and appends incrementally after that.
 	 *
 	 * The artifact copy runs in the background so a move never blocks the turn
-	 * loop on a large artifacts directory; the sibling's artifact manager waits
+	 * loop on a large artifacts directory; the artifact manager waits
 	 * for it before scanning ids or resolving spills, and flush/close
-	 * await it. Returns the sibling.
+	 * await it. Subagents still running go along: they keep the artifact manager
+	 * and save their journals beside the sibling. Returns the sibling.
 	 */
 	#moveOffSessionFile(reason: SessionPersistenceNotice["reason"]): string {
 		const from = this.#sessionFile as string;
@@ -1899,13 +1943,41 @@ export class SessionManager {
 		this.#expectedDiskSize = null;
 		this.#fileIsCurrent = false;
 		this.#rewriteRequired = true;
-		this.#artifactManager = null;
-		this.#artifactManagerLocalRoot = null;
-		this.#pendingArtifactCopy = { sessionFile: to, done: copySessionArtifacts(from, to) };
+		const done = copySessionArtifacts(from, to, undefined, true);
+		this.#pendingArtifactCopy = { sessionFile: to, done };
+		const fromDir = artifactsDirectoryFor(from);
+		const toDir = artifactsDirectoryFor(to);
+		if (fromDir && toDir) {
+			const paths = [{ from: fromDir, to: toDir }];
+			this.#artifactManager?.adoptProjectPaths?.(paths, done);
+			if (this.#artifactManagerLocalRoot) {
+				this.#artifactManagerLocalRoot = remapMovePath(this.#artifactManagerLocalRoot, paths);
+			}
+			SessionManager.#moveSubagents(paths, from, to);
+		}
 		this.#rememberBreadcrumb(this.#cwd, to);
 		this.#claimSession();
 		this.#notifyPersistenceNotice({ reason, from, to });
 		return to;
+	}
+
+	/** Republish the journals this process writes under a moved artifacts directory at their new place. */
+	static #moveSubagents(paths: readonly ProjectPathMove[], fromParent: string, toParent: string): void {
+		for (const reference of SessionManager.#local) {
+			const manager = reference.deref();
+			// Without a claim it has written nothing or is closed; the copy brings its file.
+			if (!manager?.getSessionFile() || !manager.#sessionClaim?.release || manager.#released) continue;
+			const file = manager.#sessionFile!;
+			const moved = remapMovePath(file, paths);
+			if (moved === file || manager.#sessionFileRelocating || manager.#atomicEntryBatch) continue;
+			manager.#closeWriterEventually();
+			manager.#sessionFile = moved;
+			manager.#expectedDiskSize = null;
+			manager.#fileIsCurrent = false;
+			manager.#rewriteRequired = true;
+			if (manager.#header.parentSession === fromParent) manager.#header.parentSession = toParent;
+			manager.#rewriteSynchronously();
+		}
 	}
 
 	#scheduleDiskWork(work: () => Promise<void>, options: DiskQueueOptions = {}): Promise<void> {
@@ -2676,6 +2748,12 @@ export class SessionManager {
 				// for the next write would leave this one only in memory if the
 				// session ends first.
 				logger.warn("Session file was deleted while open; rewriting it", { sessionFile: err.path });
+				this.#rewriteSynchronously();
+				return;
+			}
+			if (err instanceof SessionLeaseLostError) {
+				// The rewrite moves to a sibling, or claims the file anew once this writer let go of it.
+				this.#closeWriterEventually();
 				this.#rewriteSynchronously();
 				return;
 			}
@@ -3636,8 +3714,7 @@ export class SessionManager {
 			// Every persisted move rewrites the journal (at least its header cwd),
 			// even when the path stays the same.
 			await assertSourceIsOurs(this.#sessionFile);
-			this.#claimSession();
-			if (this.#sessionClaim?.release === undefined) {
+			if (this.#sessionOwnedElsewhere()) {
 				throw new SessionMoveRefusedError(
 					`Cannot move session "${this.#sessionFile}": another live omp process writes it. Nothing was moved.`,
 				);
@@ -4853,7 +4930,7 @@ export class SessionManager {
 		usage: ModelUsageRecord,
 		owner: { sessionId: string; parentId: string | null },
 	): string | undefined {
-		if (this.#sessionId !== owner.sessionId || (owner.parentId !== null && !this.#index.has(owner.parentId))) {
+		if (!this.continuesSession(owner.sessionId) || (owner.parentId !== null && !this.#index.has(owner.parentId))) {
 			return undefined;
 		}
 		const activeLeafId = this.#index.leafId();

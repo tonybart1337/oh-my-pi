@@ -144,7 +144,11 @@ export class CollabController {
 		if (this.#unsubscribeSessionMove) return;
 		let live = false;
 		this.#unsubscribeSessionMove = this.#ctx.sessionManager.onPersistenceNotice(() => {
-			if (live) this.#onSessionChanged();
+			if (!live) return;
+			const id = this.#ctx.sessionManager.getSessionId();
+			this.#onSessionChanged(
+				`this chat went on as the separate session ${id}, because another process wrote to the old one; prompts not shown in the conversation were not submitted. Open that session and resend them`,
+			);
 		});
 		live = true;
 	}
@@ -311,12 +315,12 @@ export class CollabController {
 	 * the host refuses frames and queries for a session it never shared — so
 	 * stop it, then apply the auto-start policy to the new session.
 	 */
-	#onSessionChanged(): void {
+	#onSessionChanged(reason = SESSION_SWITCH_REASON): void {
 		const previous = this.#host;
 		if (this.host) return;
 		// Stop synchronously so a room still connecting is aborted now rather than
 		// after the queued start settles; the chain then waits for that stop.
-		this.#reapplyAutoStart(previous && this.#stopHost(previous, SESSION_SWITCH_REASON));
+		this.#reapplyAutoStart(previous && this.#stopHost(previous, reason));
 	}
 
 	/**

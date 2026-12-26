@@ -172,6 +172,8 @@ class Root {
 	}
 }
 interface Live {
+	/** Its key in `sessions`; changes when the session moves to another file. */
+	id: string;
 	root: Root;
 	session: AgentSession;
 	room: Room;
@@ -237,14 +239,24 @@ async function open(spec: OpenSpec, cutOff?: CutOff) {
 				}
 				predictReplies(session);
 				root.lastUsed = Date.now();
-				publish(id);
-				sessions.set(id, { root, session, room });
+				const live: Live = { id: session.sessionId, root, session, room };
+				publish(live.id);
+				sessions.set(live.id, live);
+				session.sessionManager.onPersistenceNotice(() => {
+					const { id } = live;
+					if (root.closing || session.sessionId === id) return;
+					sessions.delete(id);
+					live.id = session.sessionId;
+					publish(live.id);
+					sessions.set(live.id, live);
+					fs.rmSync(marker(id), { force: true });
+				});
 				// The chat is open either way; what it was doing is in its history.
 				await continueWork(session, created, root.gate, cutOff).catch(error =>
 					session.emitNotice("error", String(error), "handoff"),
 				);
 				modesOf(session)?.goOn();
-				return { id };
+				return { id: session.sessionId };
 			} catch (error) {
 				try {
 					await room?.close();
@@ -313,7 +325,7 @@ function captureDisplay(session: AgentSession) {
 /** How long a forced close waits for an interrupted turn to unwind before giving up. */
 const STOP_WAIT_MS = 15_000;
 
-async function close(id: string, live: Live, sleeping = false, stop = false) {
+async function close(live: Live, sleeping = false, stop = false) {
 	const { root, session } = live;
 	// The user confirmed stopping the turn: interrupt it, then close once it has unwound.
 	if (stop && !root.closing && working(live)) {
@@ -322,11 +334,12 @@ async function close(id: string, live: Live, sleeping = false, stop = false) {
 		while (working(live) && Date.now() < until) await Bun.sleep(100);
 	}
 	if (root.closing || working(live)) throw new Error("Session busy");
-	return end(id, live, sleeping ? "session sleeping" : "session closed");
+	return end(live, sleeping ? "session sleeping" : "session closed");
 }
 
 /** `reason` as a process exit cuts running turns off, for the next host to go on with. */
-async function end(id: string, { root, session, room }: Live, goodbye: string, reason?: postmortem.Reason) {
+async function end(live: Live, goodbye: string, reason?: postmortem.Reason) {
+	const { id, root, session, room } = live;
 	fs.rmSync(marker(id), { force: true });
 	root.closing = true;
 	let saveDisplay: (() => void) | undefined;
@@ -355,7 +368,7 @@ async function end(id: string, { root, session, room }: Live, goodbye: string, r
 }
 
 /** One round of moving a chat to the current release: ends it here once it stands still, else says what it waits for. */
-async function handoff(id: string, live: Live, data: Record<string, unknown>) {
+async function handoff(live: Live, data: Record<string, unknown>) {
 	const { root, session, room } = live;
 	if (data.cancel === true) {
 		root.handoff?.cancel();
@@ -367,7 +380,7 @@ async function handoff(id: string, live: Live, data: Record<string, unknown>) {
 	if (waiting.length || root.closing) return { done: false, waiting };
 	root.closing = true;
 	await root.handoff.write();
-	await end(id, live, "session sleeping", postmortem.Reason.EXIT);
+	await end(live, "session sleeping", postmortem.Reason.EXIT);
 	return { done: true, waiting };
 }
 
@@ -395,8 +408,8 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 	if (!live || live.root.closing) throw new Error("Session not available");
 	const { root, room, session } = live;
 	return root.run(async () => {
-		if (route === "/close") return close(id, live, false, data.stop === true);
-		if (route === "/handoff") return handoff(id, live, data);
+		if (route === "/close") return close(live, false, data.stop === true);
+		if (route === "/handoff") return handoff(live, data);
 		root.clients++;
 		try {
 			if (route === "/attach") {
@@ -406,7 +419,7 @@ async function dispatch(route: string, data: Record<string, unknown>) {
 			if (route !== "/control" || !isRecord(data.request)) throw new Error("Invalid request");
 			if (data.request.op !== "controls" && data.request.op !== "usage") root.lastUsed = Date.now();
 			return await control(session, root.gate, root.spec, {
-				sessionId: id,
+				sessionId: session.sessionId,
 				agentHome: root.spec.agentDir,
 				generation: 1,
 				...data.request,
@@ -422,14 +435,14 @@ function sweep() {
 	if (!draining && superseded()) draining = true;
 	const grace = draining ? Math.min(idleMs, 10_000) : idleMs;
 	if (sessions.size || opening.size) lastOccupied = now;
-	for (const [id, live] of sessions) {
+	for (const live of sessions.values()) {
 		const { root } = live;
 		if (root.closing || root.gate.paused || now - root.lastUsed < grace) continue;
 		root.run(() => {
 			// Reading a transcript and polling the control catalog are not agent work.
 			if (working(live) || holdsProcesses(live)) root.lastUsed = now;
 			else if (now - root.lastUsed >= evalIdleMs || !holdsEvalState(live))
-				void close(id, live, true).catch(error => console.error("Idle disposal failed", error));
+				void close(live, true).catch(error => console.error("Idle disposal failed", error));
 		});
 	}
 	if (!sessions.size && !opening.size && (draining || now - lastOccupied >= 60_000)) {

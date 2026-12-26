@@ -9,6 +9,10 @@ export class ProjectMoveWriter {
 		},
 	};
 
+	get frozen(): boolean {
+		return this.#frozen || this.#failed;
+	}
+
 	assertWritable(): void {
 		if (this.#failed) throw new Error("Writer's location is indeterminate; refusing filesystem work");
 		if (this.#frozen) throw new Error("Writer is frozen for a project move");

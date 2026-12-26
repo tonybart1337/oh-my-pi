@@ -83,6 +83,8 @@ let room: Room | undefined;
 let joining: PromiseWithResolvers<Room> | undefined;
 let watcher: fs.FSWatcher | undefined;
 const done = Promise.withResolvers<void>();
+/** Why the host ended the room. */
+let farewell = "";
 const connection = signal("connecting");
 const state = signal<SessionState | undefined>(undefined);
 const paused = signal(false);
@@ -567,6 +569,7 @@ function introduce(): void {
 function receive(frame: HostFrame): void {
 	if (frame.t === "bye") {
 		if (frame.reason !== "session sleeping") {
+			farewell = frame.reason;
 			done.resolve();
 			return;
 		}
@@ -643,4 +646,5 @@ try {
 	watcher = undefined;
 	disconnect();
 	await shell.stop();
+	if (farewell && farewell !== "session closed") console.log(clean(farewell));
 }

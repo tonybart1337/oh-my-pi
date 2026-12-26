@@ -10,10 +10,18 @@ import { peekFileEnds } from "@oh-my-pi/pi-utils/peek-file";
 import { Snowflake } from "@oh-my-pi/pi-utils/snowflake";
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { WORK_SLICE_MS } from "../utils/sliced-work";
-import { claimLease, type LeaseHandle, localLeaseHeld, probeSessionLeases, updateSessionOwner } from "./lease-client";
+import {
+	claimLease,
+	type LeaseHandle,
+	localLeaseHeld,
+	probeSessionLeases,
+	SessionLeaseLostError,
+	updateSessionOwner,
+} from "./lease-client";
 export {
 	isSessionLeaseHeld,
 	probeSessionLeases,
+	SessionLeaseLostError,
 	tryAcquireSessionLease,
 	type SessionLeaseReport,
 } from "./lease-client";
@@ -259,12 +267,18 @@ export interface SessionStorage {
 	 * then moves its session to a sibling instead of writing that file.
 	 * File storage registers managed writers for move notifications and refuses
 	 * on broker errors. Without a daemon the claim protects only this realm;
-	 * live drafts and descriptors enroll when a daemon later appears.
+	 * live drafts and descriptors enroll when a daemon later appears. `onLost` runs when that
+	 * daemon gave the session to another process: this one must stop writing `sessionPath`.
 	 */
 	claimSession?(
 		sessionId: string,
 		sessionPath: string,
-		options?: { draftCwd?: string; draftDirectories?: readonly string[]; managed?: boolean },
+		options?: {
+			draftCwd?: string;
+			draftDirectories?: readonly string[];
+			managed?: boolean;
+			onLost?: () => void;
+		},
 	): (() => void) | null;
 	/** Refresh a held writer's location (including a draft without a journal) in the move broker. */
 	updateSessionOwner?(
@@ -548,7 +562,7 @@ class FileSessionStorageWriter implements SessionStorageWriter {
 			}
 		} catch (err) {
 			// Not a storage failure: the caller republishes the whole journal, so the writer stays usable.
-			if (err instanceof SessionFileMissingError) throw err;
+			if (err instanceof SessionFileMissingError || err instanceof SessionLeaseLostError) throw err;
 			throw this.#recordError(err);
 		}
 	}
@@ -1102,13 +1116,19 @@ export class FileSessionStorage implements SessionStorage {
 	claimSession(
 		sessionId: string,
 		sessionPath: string,
-		options?: { draftCwd?: string; draftDirectories?: readonly string[]; managed?: boolean },
+		options?: {
+			draftCwd?: string;
+			draftDirectories?: readonly string[];
+			managed?: boolean;
+			onLost?: () => void;
+		},
 	): (() => void) | null {
 		const onDisk = readSessionHeaderIdSync(sessionPath);
 		if (onDisk !== undefined && onDisk !== sessionId) return null;
 		const lease = claimLease(this.profile ?? getSessionsDir(), `session:${sessionId}`, {
 			share: true,
 			managed: options?.managed,
+			onLost: options?.onLost,
 			session: {
 				id: sessionId,
 				file: path.resolve(sessionPath),
