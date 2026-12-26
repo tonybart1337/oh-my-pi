@@ -3,6 +3,7 @@
 #
 #   omp-release publish [VERSION]    builds that version (default: the branch's), runs its tests, offers it
 #   omp-release block VERSION        no computer runs it any more; the one before returns
+#   omp-release unblock VERSION      it may be published again
 #   omp-release rollback             blocks the version they get
 #   omp-release status               what they get, what is blocked, and what fails
 #   omp-release setup                install this script and its service
@@ -199,7 +200,7 @@ setup() {
 
 command=${1:-}
 case $command in
-publish | block | rollback)
+publish | block | unblock | rollback)
 	[[ -f $PUBLISHER/publish.sh ]] || die "no publisher on this PC: crates/omp-ui/package/publish.sh setup of agents-tools"
 	mkdir -p "$CACHE"
 	exec 9> "$CACHE/release.lock"
@@ -218,12 +219,13 @@ build | gates | offer)
 	;;
 status) bash "$PUBLISHER/publish.sh" status ;;
 setup) setup ;;
-block | rollback)
+block | unblock | rollback)
 	for system in ${SYSTEM:-linux-x64 darwin-arm64}; do
 		SYSTEM=$system
 		[[ $command == rollback ]] && version=$(offered) || version=${2:?usage: omp-release [SYSTEM] block VERSION}
-		[[ -z $version ]] || bash "$PUBLISHER/publish.sh" block "$system" omp "$version"
+		[[ $command != unblock ]] || blocked "$version" || continue
+		[[ -z $version ]] || bash "$PUBLISHER/publish.sh" "${command/rollback/block}" "$system" omp "$version"
 	done
 	;;
-*) sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+*) sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

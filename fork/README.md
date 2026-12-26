@@ -62,6 +62,7 @@ offers it. A part that fails is told once and leaves the last good set in place.
 |---|---|
 | `omp-release publish [VERSION]` | builds, tests and offers that version, or the branch's |
 | `omp-release block VERSION` | no computer runs this version any more; those that have it go back |
+| `omp-release unblock VERSION` | it may be published again |
 | `omp-release rollback` | blocks the version they get, and offers the one before |
 | `omp-release status` | what they get, what is blocked, and which step fails |
 | `omp-release setup` | installs the script and its service |
