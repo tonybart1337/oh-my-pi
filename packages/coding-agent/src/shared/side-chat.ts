@@ -9,9 +9,9 @@ import type { ExtensionFactory } from "../extensibility/extensions/types";
 import sideChatPrompt from "../prompts/system/side-chat.md" with { type: "text" };
 import type { CreateAgentSessionOptions } from "../sdk";
 import type { AgentSession } from "../session/agent-session";
-import { gatewayAccount } from "../session/gateway-accounts";
 import type { SessionEntry } from "../session/session-entries";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
+import { fromSources } from "./accounts";
 
 /** Journals which chat it is about, so it stays that across sleep. Clients read it too. */
 export const SIDE_CHAT_ENTRY = "side_chat";
@@ -46,8 +46,8 @@ export function sideChatOptions(about: string): Pick<CreateAgentSessionOptions, 
 }
 
 /** What a side chat starts on: the `smol` role, else the newest Haiku, on the default model's account if that has it. */
-export function sideChatModel({ settings, modelRegistry }: AgentSession, gateway: boolean): { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
-	const available = modelRegistry.getAvailable().filter(model => !gateway || gatewayAccount(model.provider));
+export function sideChatModel({ settings, modelRegistry }: AgentSession): { model: Model; thinkingLevel?: ConfiguredThinkingLevel } | undefined {
+	const available = fromSources(settings, modelRegistry.getAvailable());
 	const chosen = resolveRoleSelection(["smol"], settings, available);
 	if (chosen) return chosen;
 	const account = resolveRoleSelection(["default"], settings, available)?.model.provider;

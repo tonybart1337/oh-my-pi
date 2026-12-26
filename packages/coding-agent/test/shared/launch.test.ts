@@ -48,7 +48,13 @@ const launch = (profile: string, rest: object) => ({
 	relay: `ws://127.0.0.1:${relay.port}`,
 	...rest,
 });
-const throughGateway = (profile: string) => ({ gateway: `http://127.0.0.1:${gateway.port}`, tenants: [profile] });
+const OWN = { source: "own" };
+const local = (profile: string) => ({
+	source: "local",
+	gateway: `http://127.0.0.1:${gateway.port}`,
+	tenants: [profile],
+});
+const throughGateway = (profile: string) => ({ sources: [local(profile)] });
 
 async function journal(profile: string, id: string): Promise<string> {
 	const files = await Array.fromAsync(new Bun.Glob(`sessions/**/*${id}.jsonl`).scan(home(profile)));
@@ -119,7 +125,8 @@ beforeAll(async () => {
 		fetch(request) {
 			asked.gateway.push(seen(request));
 			if (request.url.includes("/agent/models")) {
-				const [, , tenant, remote] = decodeURIComponent(new URL(request.url).pathname).split("/");
+				const path = decodeURIComponent(new URL(request.url).pathname).replace("/device", "");
+				const [, , tenant, remote] = path.split("/");
 				const [profile] = tenant.split(":");
 				const keyed = remote === "account" || request.headers.has("authorization");
 				const entry = {
@@ -173,7 +180,7 @@ afterAll(async () => {
 });
 
 it("runs a chat on OMP's own login and on models.yml: it opens, answers and resumes, and no gateway hears of it", async () => {
-	const { id, error } = await post("open", launch("personal", { logins: "own" }));
+	const { id, error } = await post("open", launch("personal", { sources: [OWN] }));
 	expect(error).toBeUndefined();
 	await say("personal", id, "hello", 1);
 	const { controls } = (await post("control", {
@@ -197,7 +204,7 @@ it("runs a chat on OMP's own login and on models.yml: it opens, answers and resu
 	).toBe(true);
 	await close(id);
 	const resume = await journal("personal", id);
-	expect(await post("open", launch("personal", { logins: "own", resume }))).toEqual({ id });
+	expect(await post("open", launch("personal", { sources: [OWN], resume }))).toEqual({ id });
 	await say("personal", id, "and again", 3);
 	await close(id);
 	expect(chats(asked.provider).some(request => request.startsWith("/v1/") && request.includes(OWN_KEY))).toBe(true);
@@ -217,27 +224,42 @@ it("runs a chat through the gateway as before, and leaves OMP's own login alone"
 	expect(chats(asked.provider)).toEqual([]);
 }, 120_000);
 
+it("still opens a chat for a server from before there were sources", async () => {
+	asked.provider.length = asked.gateway.length = 0;
+	const { source: _, ...before } = local("work");
+	const { id, error } = await post("open", launch("work", before));
+	expect(error).toBeUndefined();
+	await say("work", id, "hello", 1);
+	await close(id);
+	expect(chats(asked.gateway).some(request => request.startsWith("/t/work:main/"))).toBe(true);
+	expect((await post("open", launch("work", { ...before, tenants: ["personal"] }))).error).toBe(
+		"Invalid launch profile",
+	);
+}, 60_000);
+
 it("runs a chat through the gateway of another computer with its key, held to an account or not", async () => {
 	const keyFile = path.join(dir.path(), "gateway.key");
 	await Bun.write(keyFile, "agw_test\n");
 	chmodSync(keyFile, 0o644);
-	const open = { ...throughGateway("personal"), tenants: ["anna"], keyFile };
-	expect((await post("open", launch("personal", open))).error).toContain("Others can read the gateway key");
+	const home = { source: "home", gateway: `http://127.0.0.1:${gateway.port}/device`, tenants: ["anna"], keyFile };
+	expect((await post("open", launch("personal", { sources: [home] }))).error).toContain(
+		"Others can read the gateway key",
+	);
 	chmodSync(keyFile, 0o600);
 	for (const [answers, tenant] of ["anna", "anna:main"].entries()) {
 		asked.gateway.length = 0;
-		const launched = launch("personal", { ...throughGateway("personal"), tenants: [tenant], keyFile });
+		const launched = launch("personal", { sources: [{ ...home, tenants: [tenant] }] });
 		const { id, error } = await post("open", launched);
 		expect(error).toBeUndefined();
 		await say("personal", id, `hello ${answers}`, 1);
 		await close(id);
-		expect(asked.gateway[0]).toStartWith(`/t/${tenant.replace(":", "/account/")}/agent/models`);
+		expect(asked.gateway[0]).toStartWith(`/device/t/${tenant.replace(":", "/account/")}/agent/models`);
 		expect(chats(asked.gateway).length).toBeGreaterThan(0);
 		for (const request of asked.gateway) {
-			expect(request).toStartWith("/t/anna/");
+			expect(request).toStartWith("/device/t/anna/");
 			expect(request).toContain("Bearer agw_test");
 		}
-		expect(chats(asked.gateway)[0]).toStartWith("/t/anna/account/main/v1/");
+		expect(chats(asked.gateway)[0]).toStartWith("/device/t/anna/account/main/v1/");
 	}
 }, 120_000);
 
@@ -247,28 +269,38 @@ it("goes on without the gateway when a profile changes to own logins", async () 
 	await close(id);
 	asked.provider.length = asked.gateway.length = 0;
 	const resume = await journal("work", id);
-	expect(await post("open", launch("work", { logins: "own", resume }))).toEqual({ id });
+	expect(await post("open", launch("work", { sources: [OWN], resume }))).toEqual({ id });
 	await say("work", id, "and again", 2);
 	await close(id);
-	expect(await post("open", launch("work", { logins: "own", resume }))).toEqual({ id });
+	expect(await post("open", launch("work", { sources: [OWN], resume }))).toEqual({ id });
 	await close(id);
 	expect(chats(asked.provider).length).toBeGreaterThan(0);
 	expect(asked.gateway).toEqual([]);
 }, 120_000);
 
-it("refuses a launch that does not say plainly which of the two it wants", async () => {
-	const { gateway: url, tenants } = throughGateway("personal");
+it("refuses a launch that does not say plainly where its models come from", async () => {
+	const { gateway: url, tenants } = local("personal");
+	const home = { source: "home", gateway: "https://gateway.example", tenants, keyFile: "/key" };
 	for (const rest of [
 		{},
+		{ logins: "own" },
 		{ gateway: url },
 		{ tenants },
-		{ logins: "own", gateway: url, tenants },
-		{ logins: "gateway", gateway: url, tenants },
-		{ gateway: "http://gateway.example", tenants, keyFile: "/key" },
-		{ gateway: "https://gateway.example", tenants },
-		{ gateway: "https://gateway.example", tenants, keyFile: "key" },
-		{ gateway: "https://gateway.example/t", tenants, keyFile: "/key" },
-		{ logins: "own", keyFile: "/key" },
+		{ gateway: url, tenants, sources: [] },
+		{ sources: [] },
+		{ sources: [{ ...OWN, gateway: url, tenants }] },
+		{ sources: [{ source: "home", gateway: url }] },
+		{ sources: [{ source: "home" }] },
+		{ sources: [{ source: "Home/x", problem: "no" }] },
+		{ sources: [{ ...home, gateway: "http://gateway.example" }] },
+		{ sources: [{ ...home, keyFile: undefined }] },
+		{ sources: [{ ...home, keyFile: "key" }] },
+		{ sources: [{ ...home, gateway: "https://user@gateway.example" }] },
+		{ sources: [{ ...home, gateway: "https://gateway.example/?x=1" }] },
+		{ sources: [{ ...home, problem: "no" }] },
+		{ sources: [{ ...home, source: "local" }] },
+		{ sources: [local("work")] },
+		{ sources: [OWN, OWN] },
 	]) {
 		expect(await post("open", launch("personal", rest))).toEqual({ error: "Invalid launch profile" });
 	}
@@ -276,6 +308,6 @@ it("refuses a launch that does not say plainly which of the two it wants", async
 
 it("says to sign in when a chat on own logins has none", async () => {
 	await fs.mkdir(home("empty"), { recursive: true });
-	const spec = { ...launch("personal", { logins: "own" }), agentDir: home("empty") };
+	const spec = { ...launch("personal", { sources: [OWN] }), agentDir: home("empty") };
 	expect((await post("open", spec)).error).toContain("Sign in to a provider");
 }, 60_000);

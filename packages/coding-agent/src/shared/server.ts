@@ -20,7 +20,8 @@ import { hostSession } from "./hosting";
 import { modesOf } from "./modes";
 import { predictReplies, prediction } from "./prediction";
 import { openSession } from "./session";
-import type { Gateway, OpenSpec } from "./types";
+import type { OpenSpec, Source } from "./types";
+import { LOCAL_SOURCE, OWN_SOURCE } from "../session/gateway-accounts";
 
 function limit(name: string, fallback: number): number {
 	const value = Number(process.env[name] ?? fallback);
@@ -66,32 +67,61 @@ function localUrl(value: unknown, protocol: string): value is string {
 	);
 }
 
-function webOrigin(value: unknown): value is string {
+/** A gateway elsewhere; it may have a path. */
+function webUrl(value: unknown): value is string {
 	const url = typeof value === "string" ? URL.parse(value) : null;
-	return !!url && url.protocol === "https:" && url.origin === value;
+	return !!url && url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
 }
 
 /**
- * The gateway to use, or none for a launch that says `logins: "own"`. One on another computer comes
- * with the file of its key, and knows the profile by a name of its own.
+ * Where the models come from. A gateway on another computer comes with the file of its key, and knows
+ * the profile by a name of its own; the one on this computer trusts loopback. A server from
+ * before there were several sources sends only that one, as `gateway` and `tenants`.
  */
-function gatewayOf({ profile, logins, gateway, tenants, keyFile }: Record<string, unknown>): Gateway | undefined {
-	if (logins === "own" && gateway === undefined && tenants === undefined && keyFile === undefined && !podGateway)
-		return undefined;
-	const remote = keyFile !== undefined;
+function sourcesOf({
+	profile,
+	gateway,
+	tenants,
+	sources = gateway && [{ source: LOCAL_SOURCE, gateway, tenants }],
+}: Record<string, unknown>): Source[] {
+	const valid = (source: unknown): source is Record<string, unknown> & { source: string } => {
+		if (!isRecord(source) || typeof source.source !== "string" || !/^[a-z0-9-]{1,32}$/.test(source.source))
+			return false;
+		const { gateway, tenants, keyFile, problem } = source;
+		const own = source.source === OWN_SOURCE;
+		if (own || problem !== undefined)
+			return (
+				[gateway, tenants, keyFile].every(value => value === undefined) &&
+				(own ? problem === undefined : typeof problem === "string")
+			);
+		const named = source.source === LOCAL_SOURCE ? profile : undefined;
+		return (
+			(localUrl(gateway, "http:") || (keyFile !== undefined && webUrl(gateway))) &&
+			(keyFile === undefined || (typeof keyFile === "string" && path.isAbsolute(keyFile) && !named)) &&
+			Array.isArray(tenants) &&
+			tenants.length > 0 &&
+			tenants.every(
+				t =>
+					typeof t === "string" &&
+					/^[\w.-]+(:[\w.-]+)?$/.test(t) &&
+					(named === undefined || t.split(":")[0] === named),
+			)
+		);
+	};
 	if (
-		logins !== undefined ||
-		!(localUrl(gateway, "http:") || (remote && webOrigin(gateway))) ||
-		(remote && (typeof keyFile !== "string" || !path.isAbsolute(keyFile) || podGateway)) ||
-		!Array.isArray(tenants) ||
-		!tenants.length ||
-		!tenants.every(
-			t => typeof t === "string" && (remote || t.split(":")[0] === profile) && /^[\w.-]+(:[\w.-]+)?$/.test(t),
-		)
+		!Array.isArray(sources) ||
+		!sources.length ||
+		!sources.every(valid) ||
+		new Set(sources.map(({ source }) => source)).size < sources.length ||
+		(podGateway && (sources.length > 1 || sources[0].source !== LOCAL_SOURCE || !sources[0].gateway))
 	) {
 		throw new Error("Invalid launch profile");
 	}
-	return { url: podGateway ?? gateway, tenants, ...(remote ? { keyFile } : {}) };
+	return sources.map(({ source: name, gateway, tenants, keyFile, problem }): Source => {
+		if (!gateway) return { name, ...(problem ? { problem: String(problem) } : {}) };
+		const url = (podGateway ?? String(gateway)).replace(/\/+$/, "");
+		return { name, gateway: { url, tenants: tenants as string[], ...(keyFile ? { keyFile: String(keyFile) } : {}) } };
+	});
 }
 
 function openSpec(data: Record<string, unknown>): OpenSpec {
@@ -110,7 +140,7 @@ function openSpec(data: Record<string, unknown>): OpenSpec {
 	) {
 		throw new Error("Invalid launch profile");
 	}
-	const spec: OpenSpec = { profile, agentDir, cwd, relay, gateway: gatewayOf(data) };
+	const spec: OpenSpec = { profile, agentDir, cwd, relay, sources: sourcesOf(data) };
 	if (resume != null) {
 		if (typeof resume !== "string" || !path.isAbsolute(resume) || !resume.endsWith(".jsonl"))
 			throw new Error("Invalid journal");

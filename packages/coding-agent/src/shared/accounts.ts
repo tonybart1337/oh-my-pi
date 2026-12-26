@@ -6,19 +6,67 @@ import type { Settings } from "../config/settings";
 import type { AgentRef, AgentRegistryApi } from "../registry/agent-registry";
 import type { AgentSession } from "../session/agent-session";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
-import { excludedAccounts, gatewayAccount, gatewayProvider } from "../session/gateway-accounts";
+import { excludedAccounts, gatewayAccount, gatewayProvider, LOCAL_SOURCE, sourceOf } from "../session/gateway-accounts";
+import type { RetryFallbackChains } from "../session/retry-fallback-chains";
 import type { SessionEntry } from "../session/session-entries";
+import { cfgRetryFallbackChains } from "../session/settings";
+import type { Source } from "./types";
 
 /** Journals the accounts a chat may not use, so its choice survives sleep; `null` follows the profile. */
 const ACCOUNTS_ENTRY = "gateway_accounts";
 
+/** Where a chat's models come from, in the order they are used, and what is wrong with a source now. */
+interface ChatSources {
+	readonly sources: readonly Pick<Source, "name">[];
+	readonly problems: ReadonlyMap<string, string>;
+}
+const LOCAL_ONLY: ChatSources = { sources: [{ name: LOCAL_SOURCE }], problems: new Map() };
+const chatSources = new WeakMap<Settings, ChatSources>();
+
+export function setSources(settings: Settings, sources: ChatSources): void {
+	chatSources.set(settings, sources);
+}
+
+const sourcesOf = (settings: Settings) => chatSources.get(settings) ?? LOCAL_ONLY;
+const rankOf = (settings: Settings) => {
+	const names = sourcesOf(settings).sources.map(({ name }) => name);
+	return (provider: string) => names.indexOf(sourceOf(provider));
+};
+
+/** Those of `models` that come from the chat's sources, the first source's first. */
+export function fromSources(settings: Settings, models: readonly Model[]): Model[] {
+	const rank = rankOf(settings);
+	return models.filter(model => rank(model.provider) >= 0).sort((a, b) => rank(a.provider) - rank(b.provider));
+}
+
+/**
+ * Has the next sources take over, in their order, when a whole source fails: the same model there. Within
+ * a gateway, the gateway itself goes on to the next account. What the profile says about a model or
+ * provider itself comes first.
+ */
+export function chainSources(settings: Settings, models: readonly Model[]): void {
+	if (sourcesOf(settings).sources.length < 2) return;
+	const rank = rankOf(settings);
+	const own = (settings.underlyingValue(cfgRetryFallbackChains) ?? {}) as RetryFallbackChains;
+	const providers = Array.from(new Set(fromSources(settings, models).map(model => model.provider)));
+	const chains: RetryFallbackChains = {};
+	for (const provider of providers) {
+		const next = providers.filter(other => rank(other) > rank(provider)).map(other => `${other}/*`);
+		if (next.length) chains[`${provider}/*`] = [...next, ...(own.default ?? [])];
+	}
+	const all = { ...chains, ...own };
+	if (!Bun.deepEquals(cfgRetryFallbackChains.get(settings), all)) cfgRetryFallbackChains.override(settings, all);
+}
+
 /** Every gateway account, and whether this chat may use it; `own` when it does not follow its profile. */
 export function accounts({ settings, modelRegistry }: AgentSession) {
 	const excluded = new Set(excludedAccounts(settings));
-	const names = new Set(modelRegistry.getAll().flatMap(model => gatewayAccount(model.provider) ?? []));
+	const known = fromSources(settings, modelRegistry.getAll());
+	const names = new Set(known.flatMap(model => gatewayAccount(model.provider) ?? []));
 	return {
 		list: Array.from(names, name => ({ name, allowed: !excluded.has(name) })),
 		own: settings.hasRuntimeOverride(cfgDisabledProviders),
+		problems: Array.from(sourcesOf(settings).problems, ([source, problem]) => ({ source, problem })),
 	};
 }
 
@@ -44,8 +92,8 @@ export function onExcludedAccount({ model: own, settings }: AgentSession, model 
 }
 
 /** What can take over from `model`, best first: the same model on an allowed account, the default one, any. */
-function allowedModels({ settings, modelRegistry }: AgentSession, model: Model | undefined): Model[] {
-	const available = modelRegistry.getAvailable().filter(candidate => gatewayAccount(candidate.provider));
+function allowedModels({ settings, modelRegistry }: AgentSession, model: Pick<Model, "id"> | undefined): Model[] {
+	const available = fromSources(settings, modelRegistry.getAvailable());
 	return [
 		...available.filter(candidate => candidate.id === model?.id),
 		resolveRoleSelection(["default"], settings, available)?.model,
@@ -53,8 +101,11 @@ function allowedModels({ settings, modelRegistry }: AgentSession, model: Model |
 	].filter(candidate => candidate !== undefined);
 }
 
-export function allowedModel(session: AgentSession): Model | undefined {
-	return allowedModels(session, session.model)[0];
+export function allowedModel(
+	session: AgentSession,
+	model: Pick<Model, "id"> | undefined = session.model,
+): Model | undefined {
+	return allowedModels(session, model)[0];
 }
 
 const leaving = new WeakMap<AgentSession, Promise<void>>();
