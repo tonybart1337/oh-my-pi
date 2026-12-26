@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# mac-release: the OMP runtime for Macs that belong to agents.home, the counterpart of install-shared.
+# Built here for Apple Silicon and put where the hub serves it; Macs follow the manifest there.
+#
+#   mac-release auto               promote what this PC runs once it has run it for 24 hours (hourly timer)
+#   mac-release promote [VERSION]  give Macs this version now (default: the one this PC runs)
+#   mac-release block VERSION      never give it to Macs; if they have it, they go back
+#   mac-release rollback           block the version Macs have, so they go back to the one before
+#   mac-release status             what this PC runs, what Macs get, and what is blocked
+#   mac-release setup              install this script and its timer
+#
+# VERSION is <omp version>-<commit>, as `omp-fork status` prints it.
+set -euo pipefail
+
+REPO="${OMP_FORK_REPO:-$HOME/projects/open-source/.worktrees/oh-my-pi_fork-stable}"
+SHARED="${OMP_MAC_SHARED:-$HOME/.local/lib/omp-shared}"
+RELEASES="${OMP_MAC_RELEASES:-$HOME/.local/state/agent-omp-ui/releases}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omp-fork/mac-release.json"
+CACHE="${OMP_MAC_CACHE:-$HOME/.cache/omp-mac}"
+MANIFEST="$RELEASES/omp-darwin-arm64.json"
+AGE=$((24 * 3600))
+KEEP=3
+BAZELISK=1.31.0
+CMAKE=4.5.2
+NINJA=1.13.2
+# Upstream pins Apple's SDK package by address, and Apple withdraws old ones. This one replaces it.
+SDK_URL=https://swcdn.apple.com/content/downloads/08/36/142-28105-A_F0FG4R1Z8A/izhlhjech0hbdntjjczgxtbxekul3hbw4l/CLTools_macOSNMOS_SDK.pkg
+SDK_SHA=c83c0a30f02c70b1b36bc0b82aa8216ae8e0fb51fd768ce09072d7a1d4b356ec
+SDK=MacOSX27.3.sdk
+
+log() { printf 'mac-release: %s\n' "$*" >&2; }
+die() { log "$1"; exit 1; }
+
+# state FILTER [jq args]: rewrites {history: [oldest … newest promoted], blocked: [...]}.
+state() {
+	mkdir -p "${STATE%/*}"
+	[[ -f $STATE ]] || echo '{"history":[],"blocked":[]}' > "$STATE"
+	jq "${@:2}" "$1" "$STATE" > "$STATE.tmp"
+	mv "$STATE.tmp" "$STATE"
+}
+
+ask() { [[ ! -f $STATE ]] || jq -r "$1" "${@:2}" "$STATE"; }
+blocked() { [[ -n $(ask '.blocked[] | select(. == $v)' --arg v "$1") ]]; }
+offered() { [[ ! -f $MANIFEST ]] || jq -r .version "$MANIFEST"; }
+
+# The version this PC runs: the release directory's name without its random end.
+here() {
+	local name
+	name=$(basename "$(readlink "$SHARED/current")") || die "no shared OMP on this PC"
+	echo "${name%.*}"
+}
+
+valid() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{10}$ ]] || die "not a version: $1"; }
+
+# natives TREE: the Apple Silicon addon for the checked-out commit, as omp-fork does it for Linux:
+# upstream's from npm, or our own build when patches touch native code.
+natives() (
+	cd "$1"
+	version=$(jq -r .version packages/natives/package.json)
+	addon=pi_natives.darwin-arm64.node
+	base=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
+	if git diff --quiet "$base" HEAD -- crates packages/natives; then
+		fetched=$(mktemp -d)
+		trap 'rm -rf "$fetched"' EXIT
+		(cd "$fetched" && npm pack --silent "@oh-my-pi/pi-natives-darwin-arm64@$version" > /dev/null && tar -xzf ./*.tgz)
+		mv "$fetched/package/$addon" packages/natives/native/
+		return
+	fi
+	log "patches touch native code; compiling natives for macOS"
+	# The build's own cmake steps see only the directories this file names.
+	mkdir -p "$CACHE/tools"
+	ln -sfn "$(mise x "cmake@$CMAKE" -- which cmake)" "$CACHE/tools/cmake"
+	ln -sfn "$(mise x "ninja@$NINJA" -- which ninja)" "$CACHE/tools/ninja"
+	sed -i "s#\"PATH\": \"/usr/local#\"PATH\": \"$CACHE/tools:/usr/local#" MODULE.bazel
+	sed -i "s#^_URL = .*#_URL = \"$SDK_URL\"#; s#^_SHA256 = .*#_SHA256 = \"$SDK_SHA\"#; s#^_SDK = .*#_SDK = \"$SDK\"#" \
+		bazel/toolchains/darwin/sdk.bzl
+	# Apple's on-device models need macOS 27 and a Swift that does not run on this distribution.
+	# An empty bridge is upstream's own way to leave them out.
+	printf '#!/bin/sh\n: >"$2"\n' > crates/natives/src/applefm/build-bridge.sh
+	mise x "bazelisk@$BAZELISK" -- bun scripts/bazel-natives.ts darwin-arm64 -- --jobs=12 --local_resources=memory=14000
+)
+
+# mac_bun VERSION FILE: Bun's own macOS build, checked against the checksums of its release.
+mac_bun() {
+	local cached="$CACHE/bun-$1-darwin-arm64"
+	if [[ ! -f $cached ]]; then
+		local url="https://github.com/oven-sh/bun/releases/download/bun-v$1" zip=bun-darwin-aarch64.zip tmp
+		tmp=$(mktemp -d)
+		curl -fsSL --retry 3 -o "$tmp/$zip" "$url/$zip"
+		curl -fsSL --retry 3 "$url/SHASUMS256.txt" | grep " $zip\$" | (cd "$tmp" && sha256sum -c --quiet)
+		python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("bun-darwin-aarch64/bun"))' "$tmp/$zip" > "$cached.tmp"
+		mv "$cached.tmp" "$cached"
+		rm -rf "$tmp"
+	fi
+	install -D -m 755 "$cached" "$2"
+}
+
+# build VERSION: writes omp-<VERSION>.tar.xz and its manifest beside it, unless they are there.
+build() {
+	local version=$1 commit=${1##*-} tree="$CACHE/src" stage archive="omp-$1.tar.xz" bun
+	[[ ! -f $RELEASES/$archive.json ]] || return 0
+	git -C "$REPO" cat-file -e "$commit^{commit}" 2> /dev/null || die "no commit $commit in $REPO"
+	mkdir -p "$CACHE" "$RELEASES"
+	[[ -e $tree/.git ]] || git -C "$REPO" worktree add --quiet --force --detach "$tree" "$commit"
+	git -C "$tree" checkout --quiet --force --detach "$commit"
+	[[ $version == "$(jq -r .version "$tree/packages/coding-agent/package.json")-$commit" ]] || die "$commit is not $version"
+	# Shared hosts here run on the global bun, so that is the one proven with this version.
+	bun=$(bun --version)
+	stage=$(mktemp -d "$RELEASES/.omp.XXXXXX")
+	# shellcheck disable=SC2064
+	trap "rm -rf '$stage'" EXIT
+	(
+		cd "$tree"
+		# The full install also generates the files that are not in git.
+		MISE_BUN_VERSION=$(< .bun-version) bun install --frozen-lockfile
+		MISE_BUN_VERSION=$(< .bun-version) natives "$tree"
+	) >&2
+	mkdir "$stage/files"
+	rsync -a --exclude=node_modules --exclude=/packages/coding-agent/dist --exclude='pi_natives.linux-*' --exclude=/packages/*/test \
+		"$tree"/{packages,assets,patches,package.json,bun.lock,bunfig.toml,tsconfig.json,tsconfig.base.json} "$stage/files/"
+	(
+		cd "$stage/files"
+		MISE_BUN_VERSION=$(< "$tree/.bun-version") bun install --frozen-lockfile --production --ignore-scripts --os=darwin --cpu=arm64
+	) >&2
+	mac_bun "$bun" "$stage/files/bin/bun"
+	cat > "$stage/files/bin/omp" <<-'EOF'
+	#!/bin/sh
+	release=$(dirname -- "$(dirname -- "$(realpath -- "$0")")")
+	exec "$release/bin/bun" "$release/packages/coding-agent/src/cli.ts" "$@"
+	EOF
+	chmod 755 "$stage/files/bin/omp"
+	XZ_OPT='-T8 -3' tar -cJf "$stage/$archive" --owner=0 --group=0 -C "$stage/files" .
+	jq -n --arg version "$version" --arg file "$archive" --arg sha256 "$(sha256sum "$stage/$archive" | cut -d' ' -f1)" \
+		--argjson size "$(stat -c %s "$stage/$archive")" '{$version, $file, $sha256, $size}' > "$stage/manifest"
+	chmod 644 "$stage/$archive" "$stage/manifest"
+	mv "$stage/$archive" "$RELEASES/$archive"
+	mv "$stage/manifest" "$RELEASES/$archive.json"
+	rm -rf "$stage"
+	trap - EXIT
+	log "built $archive"
+}
+
+# offer VERSION: Macs take it at their next look.
+offer() {
+	cp "$RELEASES/omp-$1.tar.xz.json" "$MANIFEST.tmp"
+	mv "$MANIFEST.tmp" "$MANIFEST"
+	log "Macs now get $1"
+}
+
+promote() {
+	valid "$1"
+	if blocked "$1"; then die "$1 is blocked"; fi
+	build "$1"
+	offer "$1"
+	state '.history = (.history - [$v] + [$v])[-20:]' --arg v "$1"
+	# Older archives stay as long as a rollback could want them.
+	local keep old
+	keep=$(ask ".history - .blocked | .[-$KEEP:][]")
+	for old in "$RELEASES"/omp-*.tar.xz; do
+		old=${old##*/omp-} old=${old%.tar.xz}
+		grep -Fxq "$old" <<< "$keep" || rm -f "$RELEASES/omp-$old.tar.xz"{,.json}
+	done
+}
+
+block() {
+	valid "$1"
+	state '.blocked = (.blocked - [$v] + [$v])' --arg v "$1"
+	log "$1 is blocked"
+	[[ $(offered) == "$1" ]] || return 0
+	local previous
+	previous=$(ask '.history - .blocked | last // empty')
+	if [[ -z $previous ]]; then
+		rm "$MANIFEST"
+		die "no earlier version to go back to; Macs keep $1 until another is promoted"
+	fi
+	build "$previous"
+	offer "$previous"
+}
+
+auto() {
+	local version since
+	version=$(here)
+	[[ $version != "$(offered)" ]] && ! blocked "$version" || return 0
+	# The link is made anew by every switch, so its own time says since when.
+	since=$(stat -c %Y "$SHARED/current")
+	(($(date +%s) - since >= AGE)) || return 0
+	promote "$version"
+}
+
+status() {
+	local since
+	since=$(stat -c %Y "$SHARED/current")
+	printf 'this PC:  %s for %d hours\n' "$(here)" "$((($(date +%s) - since) / 3600))"
+	printf 'Macs:     %s\n' "$(offered)"
+	printf 'before:   %s\n' "$(ask '.history | join(" ")')"
+	printf 'blocked:  %s\n' "$(ask '.blocked | join(" ")')"
+}
+
+setup() {
+	local units="$HOME/.config/systemd/user"
+	install -Dm 0755 "$REPO/fork/mac-release" "$HOME/.local/bin/mac-release"
+	install -Dm 0644 -t "$units" "$REPO"/fork/systemd/mac-release.{service,timer}
+	systemctl --user daemon-reload
+	systemctl --user enable --now mac-release.timer
+}
+
+case ${1:-} in
+promote | block | rollback | auto)
+	mkdir -p "$CACHE" "$RELEASES"
+	exec 9> "$CACHE/release.lock"
+	flock 9
+	;;
+esac
+case ${1:-} in
+auto | status | setup) "$1" ;;
+promote) promote "${2:-$(here)}" ;;
+block) block "${2:?usage: mac-release block VERSION}" ;;
+rollback)
+	version=$(offered)
+	[[ $version ]] || die "Macs have no version yet"
+	block "$version"
+	;;
+*) sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac

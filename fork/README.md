@@ -53,6 +53,27 @@ model call) and notifies any `Failed to load extension` it prints. Extensions im
 (v19.2.0 moved most of `pi-tui` into `pi-coding-agent`) breaks them silently otherwise.
 The install is not rolled back: the fix belongs in the extension.
 
+## OMP on Macs
+
+`mac-release` gives the Macs of agents.home their OMP: Bun, this branch's sources and the
+Apple Silicon addon, as one archive with a manifest in
+`~/.local/state/agent-omp-ui/releases/`. The hub serves both, and each Mac checks the archive,
+starts it once and switches. Chats that run keep the version they started with.
+
+| Command | Effect |
+|---|---|
+| `mac-release auto` | what the hourly timer runs: promotes the version this PC has run for 24 hours |
+| `mac-release promote [VERSION]` | gives Macs this version now (default: the one this PC runs) |
+| `mac-release block VERSION` | never give this version to Macs; those that have it go back |
+| `mac-release rollback` | blocks the version Macs have, so they go back to the one before |
+| `mac-release status` | what this PC runs, what Macs get, and what is blocked |
+| `mac-release setup` | installs the script and its timer |
+
+Everything is built on this PC, in a worktree of its own under `~/.cache/omp-mac`. As on
+Linux, the addon comes from npm unless patches touch native code; then upstream's Bazel
+cross build makes it. That needs `clang`, Python and mise, and leaves out Apple's on-device models.
+Bun is the global one of this PC, since that is the one shared hosts here run on.
+
 ## Adding a patch
 
 Commit it on `tony/stable` (upstreamable fixes also go on their own branch for a PR),
