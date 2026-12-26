@@ -220,6 +220,10 @@ it("runs a chat through the gateway as before, and leaves OMP's own login alone"
 it("runs a chat through the gateway of another computer with its key, held to an account or not", async () => {
 	const keyFile = path.join(dir.path(), "gateway.key");
 	await Bun.write(keyFile, "agw_test\n");
+	chmodSync(keyFile, 0o644);
+	const open = { ...throughGateway("personal"), tenants: ["anna"], keyFile };
+	expect((await post("open", launch("personal", open))).error).toContain("Others can read the gateway key");
+	chmodSync(keyFile, 0o600);
 	for (const [answers, tenant] of ["anna", "anna:main"].entries()) {
 		asked.gateway.length = 0;
 		const launched = launch("personal", { ...throughGateway("personal"), tenants: [tenant], keyFile });

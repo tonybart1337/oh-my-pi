@@ -253,12 +253,19 @@ async function ownModel(agentDir: string, settings: Settings): Promise<Model | u
 	}
 }
 
+async function readKey(path: string): Promise<string> {
+	const file = Bun.file(path);
+	if ((await file.stat()).mode & 0o077) throw new Error(`Others can read the gateway key ${path}; chmod 600 it`);
+	const key = (await file.text()).trim();
+	if (!key) throw new Error(`The gateway key ${path} is empty`);
+	return key;
+}
+
 /** Open within the host's session scope; the host owns UI binding and disposal. */
 export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionResult> {
 	if (!sharedSessionState()) throw new Error("Shared session requires a host scope");
 	const { cwd, agentDir, resume, gateway } = spec;
-	const key = gateway?.keyFile && (await Bun.file(gateway.keyFile).text()).trim();
-	if (key === "") throw new Error(`The gateway key ${gateway?.keyFile} is empty`);
+	const key = gateway?.keyFile && (await readKey(gateway.keyFile));
 	// In a shared scope init uses loadIsolated and publishes it only to this root's legacy readers.
 	const [settings, providers] = await Promise.all([
 		Settings.init({ cwd, agentDir, overrides: { "startup.quiet": true } }),
