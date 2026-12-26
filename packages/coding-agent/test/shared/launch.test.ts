@@ -314,7 +314,14 @@ it("says to sign in when a chat on own logins has none", async () => {
 
 /** Another gateway, with one account `main` that has the same model as everyone's. */
 function otherGateway(name: string) {
-	const state = { asked: [] as string[], refuse: 0, away: undefined as Promise<void> | undefined };
+	const state = {
+		asked: [] as string[],
+		refuse: 0,
+		away: undefined as Promise<void> | undefined,
+		/** Beside its proper account. */
+		more: undefined as object | undefined,
+		redirect: undefined as string | undefined,
+	};
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -324,8 +331,13 @@ function otherGateway(name: string) {
 			if (request.url.includes("/agent/models")) {
 				const entry = { id: "agentgw-main", credential: "main", catalog: "openai", api: "openai-completions" };
 				const models = [{ id: "stub-model" }, { id: `only-${name}` }];
-				return Response.json({ version: 1, providers: [{ ...entry, basePath: "/t/me/account/main/v1", models }] });
+				const account = { ...entry, basePath: "/t/me/account/main/v1", models };
+				return Response.json({
+					version: 1,
+					providers: [account, ...(state.more ? [{ ...account, ...state.more }] : [])],
+				});
 			}
+			if (state.redirect) return Response.redirect(state.redirect, 307);
 			if (state.refuse) return Response.json({ error: { message: "used up" } }, { status: state.refuse });
 			return completion(`from ${name}`);
 		},
@@ -477,3 +489,38 @@ it("opens without a source that is away, waits for it only once, and takes it ba
 		"third: no such gateway",
 	);
 }, 120_000);
+
+it("keeps the nonsense of one gateway from the others", async () => {
+	using first = otherGateway("first");
+	using second = otherGateway("second");
+	const chat = await mixedHome("nonsense");
+	for (const more of [
+		{ models: undefined },
+		{ models: [{ id: 5 }] },
+		{ models: [null] },
+		{ credential: 5 },
+		{ catalog: 5 },
+	]) {
+		first.more = more as object;
+		const { id, error } = await chat.open([first.source, second.source]);
+		expect(error).toBeUndefined();
+		const { accounts } = await chat.controls(id);
+		expect(accounts.list).toEqual([{ name: "second/main", allowed: true }]);
+		expect(accounts.problems).toEqual([{ source: "first", problem: "me: invalid OMP gateway provider" }]);
+		await close(id);
+	}
+}, 60_000);
+
+it("sends a chat nowhere else when a gateway redirects it", async () => {
+	using first = otherGateway("first");
+	using second = otherGateway("second");
+	using taken = otherGateway("taken");
+	const chat = await mixedHome("redirected");
+	const { id } = await chat.open([first.source, second.source]);
+	first.redirect = `${taken.source.gateway}/v1/chat/completions`;
+	await say("redirected", id, "hello", 1);
+	expect(await answers("redirected", id)).toEqual(["agentgw-second.main: from second"]);
+	expect(chats(first.asked).length).toBeGreaterThan(0);
+	expect(taken.asked).toEqual([]);
+	await close(id);
+}, 60_000);

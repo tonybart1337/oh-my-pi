@@ -4,7 +4,7 @@ import { claudeUsageProvider, openaiCodexUsageProvider, type UsageProvider } fro
 import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
-import { logger } from "@oh-my-pi/pi-utils";
+import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../config/model-discovery";
 import type { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderConfig, ProviderModelConfig } from "../extensibility/extensions/types";
@@ -32,6 +32,49 @@ interface Served extends GatewayProvider {
 	url: string;
 	/** Goes to no other address than those two. */
 	key: string;
+}
+
+/** Is this an account and its models, as far as types go? What a gateway leaves out may be null. */
+function describes(provider: unknown): provider is GatewayProvider {
+	const maybe = (value: unknown, type: string) => value == null || typeof value === type;
+	return (
+		isRecord(provider) &&
+		[provider.id, provider.credential, provider.catalog, provider.api, provider.basePath].every(
+			text => typeof text === "string",
+		) &&
+		Array.isArray(provider.models) &&
+		provider.models.length > 0 &&
+		provider.models.every(
+			model =>
+				isRecord(model) &&
+				typeof model.id === "string" &&
+				model.id !== "" &&
+				maybe(model.name, "string") &&
+				maybe(model.reasoning, "boolean") &&
+				maybe(model.contextWindow, "number") &&
+				maybe(model.maxTokens, "number") &&
+				(model.input == null ||
+					(Array.isArray(model.input) && model.input.every(kind => typeof kind === "string"))),
+		)
+	);
+}
+
+const addresses = new Set<string>();
+/**
+ * Whoever answers at a gateway's address does not get to send its key and the chat on to another one.
+ * Every request of OMP goes through the global `fetch`: chats, compaction, search and pictures.
+ */
+function refuseRedirects(gateway: Gateway): void {
+	if (!addresses.size) {
+		const send = globalThis.fetch;
+		const guarded = (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const ours = Array.from(addresses).some(address => url.startsWith(address));
+			return send(input, ours ? { ...init, redirect: "error" } : init);
+		};
+		globalThis.fetch = Object.assign(guarded, send);
+	}
+	addresses.add(new URL(`${gateway.url}/t/`).href);
 }
 
 interface GatewayCatalog {
@@ -79,6 +122,7 @@ async function discover(
 		throw new Error(`${tenant}: ${details || "no supported OMP providers"}`);
 	}
 	const served = catalog.providers.map((provider): Served => {
+		if (!describes(provider)) throw new Error(`${tenant}: invalid OMP gateway provider`);
 		const base = snapshot ? `/t/${profile}` : accountPath(profile, provider.credential, !!key);
 		const account = new URL(`${gateway.url}${base}`);
 		const route = new URL(`${gateway.url}${provider.basePath}`);
@@ -88,9 +132,7 @@ async function discover(
 			(credential && provider.credential !== credential) ||
 			route.origin !== account.origin ||
 			!`${decodeURIComponent(route.pathname)}/`.startsWith(`${decodeURIComponent(account.pathname)}/`) ||
-			!["anthropic-messages", "openai-responses", "openai-completions"].includes(provider.api) ||
-			!provider.models.length ||
-			provider.models.some(model => !model.id)
+			!["anthropic-messages", "openai-responses", "openai-completions"].includes(provider.api)
 		) {
 			throw new Error(`${tenant}: invalid OMP gateway provider`);
 		}
@@ -104,6 +146,7 @@ async function discover(
 			key: key ?? STUB,
 		};
 	});
+	refuseRedirects(gateway);
 	if (details) logger.warn("Gateway credentials unavailable", { source: name, tenant, details });
 	return served;
 }
@@ -251,7 +294,7 @@ function gatewayUsage(provider: Served): UsageProvider | undefined {
 								? url.origin === "https://api.anthropic.com" && url.pathname === "/api/oauth/usage"
 								: url.origin === "https://chatgpt.com" && url.pathname.startsWith("/backend-api/wham/");
 						if (!allowed) throw new Error("Unexpected OMP usage endpoint");
-						return ctx.fetch(`${provider.account}${url.pathname}${url.search}`, init);
+						return ctx.fetch(`${provider.account}${url.pathname}${url.search}`, { ...init, redirect: "error" });
 					},
 				},
 			);
