@@ -71,7 +71,7 @@ function end(role: "host" | "guest") {
 			seen.map(frame => (frame.t === "prompt" ? frame.text : frame.t === "error" ? frame.message : frame.t)),
 	};
 }
-const settle = () => Bun.sleep(5);
+const settle = () => Bun.sleep(150);
 const hello: CollabFrame = { t: "hello", proto: 3, name: "g" };
 const prompt = (text: string): CollabFrame => ({ t: "prompt", text });
 const welcome = (stream?: number) => ({ t: "welcome", proto: 3, entryCount: 0, stream }) as unknown as CollabFrame;
