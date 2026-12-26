@@ -7,6 +7,7 @@
 - Added opt-in `resumeLatestModel`: resuming a session moves its saved model to the newest revision in the same family and provider.
 - Added a shared headless host for trusted local sessions with independent terminal views, per-session pause, automatic wake on send and rolling upgrades. Idle conversations can sleep after five minutes even when left open.
 - Writing to `session://<id>` messages that chat's main agent, in any folder or profile, waking it when it sleeps; the message is marked as another agent's and the reply comes back the same way
+- `session://<id>?message=<entry>` reads one message of a chat in full, and says which turn it is in
 - `session://<id>/<Agent>` reads one of a chat's subagents, and reads of a chat name the ones it has; `?turns=3-5` works like `?turns=3,5`
 - Clients of the shared host can send work to the background (`/tan`) or schedule it (`/schedule`), and start, pause, resume and stop goals, loops, plan mode and precise mode; a running goal or loop goes on after a rolling upgrade and waits, paused, after any other restart
 - The shared host can open chats on OMP's own logins and `models.yml`, without a gateway (source `own`), and its clients can list, add, renew and remove those logins

@@ -81,6 +81,42 @@ describe("session:// across profiles", () => {
 		for (const turns of ["1,2,3", "1-2-3", "x"]) await expect(read(`session://${ID}?turns=${turns}`)).rejects.toThrow("Invalid session:// turns");
 	});
 
+	it("reads one message whole, says where it is, and when the chat left it behind", async () => {
+		const dir = path.join(root, "work", "omp-home", "sessions", "-tmp-work");
+		await fs.mkdir(dir, { recursive: true });
+		const timestamp = "2026-12-23T10:00:00.000Z";
+		const at = Date.parse(timestamp);
+		const long = `answer two ${"word ".repeat(400)}end of it`;
+		const said = (id: string, parentId: string | null, role: string, text: string) => ({
+			type: "message", id, parentId, timestamp,
+			message: role === "user"
+				? { role, content: text, timestamp: at }
+				: { role, content: [{ type: "thinking", thinking: "a secret thought" }, { type: "text", text }], timestamp: at, stopReason: "stop", provider: "p", model: "m", api: "a", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+		});
+		const lines = [
+			{ type: "session", version: 3, id: ID, timestamp, cwd: "/tmp/work" },
+			said("q1", null, "user", "question one"), said("r1", "q1", "assistant", "answer one"),
+			said("x2", "r1", "user", "left behind"),
+			said("q2", "r1", "user", "question two"), said("r2", "q2", "assistant", long),
+			said("q3", "r2", "user", "question three"),
+		];
+		await fs.writeFile(path.join(dir, `2026-12-23T10-00-00-000Z_${ID}.jsonl`), lines.map(line => `${JSON.stringify(line)}\n`).join(""));
+		const open = (id: string) => new SessionProtocolHandler().resolve(parseInternalUrl(`session://${ID}?profile=work&message=${id}`), { cwd: "/tmp/work" });
+
+		const reply = await open("r2");
+		expect(reply.content).toContain("end of it");
+		expect(reply.content).toContain("turn 2");
+		expect(reply.content).not.toMatch(/question (?:two|three)|answer one|secret/);
+		expect(reply.notes?.join()).toContain("?turns=2");
+		const prompt = await open("q1");
+		expect(prompt.content).toContain("question one");
+		expect(prompt.content).toContain("turn 1");
+		const left = await open("x2");
+		expect(left.content).toContain("left behind");
+		expect(left.notes?.join()).toContain("not in its transcript");
+		await expect(open("nope")).rejects.toThrow('No message "nope"');
+	});
+
 	it("still reports an id no profile has", async () => {
 		await expect(read(`session://${ID}?profile=personal`)).rejects.toThrow("Session not found");
 	});

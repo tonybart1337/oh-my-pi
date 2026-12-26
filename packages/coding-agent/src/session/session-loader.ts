@@ -26,7 +26,7 @@ import {
 	resolveImageDataUrlSync,
 } from "./blob-store";
 import { buildSessionContext } from "./session-context";
-import type { FileEntry, SessionEntry, SessionHeader } from "./session-entries";
+import { type FileEntry, resolveSessionLeafId, type SessionEntry, type SessionHeader } from "./session-entries";
 import { migrateToCurrentVersion } from "./session-migrations";
 import { isExternalizableImagePosition, isPersistenceTruncatedString } from "./session-persistence";
 import { customSessionStorage, FileSessionStorage, type SessionStorage } from "./session-storage";
@@ -38,6 +38,7 @@ import {
 	type SessionTitleUpdate,
 	titleUpdateFromSlot,
 } from "./session-title-slot";
+import { customMessageEntryMessage } from "./transcript/transcript-entry";
 
 const LF = new Uint8Array([0x0a]);
 
@@ -830,6 +831,29 @@ export async function loadSessionTranscriptReadOnly(
 	const sessionEntries = await loadSessionEntriesReadOnly(filePath, storage);
 	if (sessionEntries.length === 0) return [];
 	return buildSessionContext(sessionEntries, undefined, undefined, { transcript: true }).messages;
+}
+
+/**
+ * One message of a session file by its entry id, as saved: a compaction since leaves it whole. `upTo` is the
+ * transcript that ends with it, absent when the chat went on from an earlier message and left it behind.
+ */
+export async function loadSessionMessageReadOnly(
+	filePath: string,
+	id: string,
+): Promise<{ message: AgentMessage; upTo: AgentMessage[] | undefined } | undefined> {
+	const entries = await loadSessionEntriesReadOnly(filePath);
+	const byId = new Map(entries.map(entry => [entry.id, entry]));
+	const entry = byId.get(id);
+	const message =
+		entry?.type === "message"
+			? entry.message
+			: entry?.type === "custom_message"
+				? customMessageEntryMessage(entry)
+				: undefined;
+	if (!message) return undefined;
+	let at = resolveSessionLeafId(entries);
+	while (at && at !== id) at = byId.get(at)?.parentId ?? null;
+	return { message, upTo: at ? buildSessionContext(entries, id, byId, { transcript: true }).messages : undefined };
 }
 
 /** A session file's entries, migrated to the current version, legacy snapcompact frames repaired. */

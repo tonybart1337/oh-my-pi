@@ -8,6 +8,7 @@
  *   (accepts full id or unique prefix). Supports
  *   `?detail=brief|normal|full|user:full,call:brief|brief,user:full`, `?budget=<chars>`,
  *   and `?turns=-5|1,3` (one turn or an inclusive range).
+ * - `session://<id>?message=<entry>` — one message in full, and which turn it is in.
  * - `session://<id>/<Agent>` — one of its subagents, with the same options.
  *   A full id is also found among the other profiles' sessions; `?profile=<name>` looks there first.
  */
@@ -16,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { getAgentDir, getBaseConfigRoot, getSessionsDir } from "@oh-my-pi/pi-utils/dirs";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { readerIncludesThinking } from "@oh-my-pi/snapcompact";
 import { agentMesh } from "../irc/mesh";
 import { executeSend, isSessionIrcEnabled } from "../irc/messaging";
@@ -27,7 +29,7 @@ import {
 	sessionDisplayName,
 	type SessionInfo,
 } from "../session/session-listing";
-import { loadSessionTranscriptReadOnly } from "../session/session-loader";
+import { loadSessionMessageReadOnly, loadSessionTranscriptReadOnly } from "../session/session-loader";
 import { sessionDirForCwd } from "../session/session-paths";
 import { FileSessionStorage } from "../session/session-storage";
 import { listSubSessionFiles } from "../session/sub-sessions";
@@ -224,6 +226,32 @@ function agentsNote(id: string, agents: Awaited<ReturnType<typeof subagentsOf>>)
 	return `Subagents, by last activity: ${names.join(", ")}${more}. Read one: session://${id}/<Agent>`;
 }
 
+/** The message saved as entry `id` in `file`, a session called `name`, and how to read what is around it. */
+async function readMessage(url: InternalUrl, file: string, id: string, name: string): Promise<InternalResource> {
+	const found = await loadSessionMessageReadOnly(file, id);
+	if (!found) throw new Error(`No message "${id}" in ${name}. Read the chat without ?message=.`);
+	const view = (messages: readonly AgentMessage[], detail: TranscriptDetailRequest) =>
+		renderTranscriptMessages(messages, { budget: Number.POSITIVE_INFINITY, detail, turns: undefined, window: undefined, title: "" });
+	const turn = found.upTo && view(found.upTo, "omit").turns;
+	// Its own heading: the transcript's counts turns, of which one message has none or one.
+	const body = view([found.message], { ...COMPLETE_DETAIL, result: "full" }).text.split("\n").slice(2).join("\n");
+	const content = `# Message ${id}${turn ? `, in turn ${turn},` : ""} of ${name}\n${body}\n`;
+	return {
+		url: url.href,
+		content,
+		contentType: "text/markdown",
+		size: Buffer.byteLength(content, "utf-8"),
+		sourcePath: file,
+		notes: [
+			turn
+				? `Around it: the same address with ?turns=${turn} instead of ?message=`
+				: turn === undefined
+					? "The chat went on from an earlier message: this one is not in its transcript."
+					: undefined,
+		].filter(note => note !== undefined),
+	};
+}
+
 /** Protocol handler for past conversation transcripts (`session://`) and messages to their chats. */
 export class SessionProtocolHandler implements ProtocolHandler {
 	readonly scheme = "session";
@@ -319,8 +347,10 @@ export class SessionProtocolHandler implements ProtocolHandler {
 			throw new Error(`No subagent "${name}" in session ${found.id}. ${agentsNote(found.id, agents) ?? "It has none."}`);
 		}
 		const file = agent?.file ?? found.path;
-		const messages = await loadSessionTranscriptReadOnly(file);
 		const title = sessionDisplayName(found);
+		const messageId = url.searchParams.get("message");
+		if (messageId !== null) return await readMessage(url, file, messageId, `${agent ? `${agent.agentId}, subagent of ` : ""}${title} (${found.id})`);
+		const messages = await loadSessionTranscriptReadOnly(file);
 		const options = sessionViewOptions(url, `# ${agent ? `${agent.agentId}, subagent of ` : ""}${title} (${found.id})`);
 		const reader = context?.session?.getActiveModel?.();
 		// Global detail/budget does not opt into reasoning. Only an explicit per-kind request can do so.
