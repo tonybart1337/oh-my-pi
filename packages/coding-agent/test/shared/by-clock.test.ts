@@ -2,7 +2,7 @@
  * Contract: a message that was due, and that nobody typed just then, says so in the journal itself, also
  * when it waited behind a turn, was reworded by a command, or moved to another process while it waited.
  */
-import { afterEach, expect, it } from "bun:test";
+import { afterEach, expect, it, setSystemTime } from "bun:test";
 import { scheduler as eventLoop } from "node:timers/promises";
 import { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
 import type { MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
@@ -15,7 +15,7 @@ import { continueWork, Handoff } from "../../src/shared/handoff";
 import { wakeBudget } from "../../src/shared/session-messages";
 import type { OpenSpec } from "../../src/shared/types";
 import { EventBus } from "../../src/utils/event-bus";
-import { startedByClock } from "../../src/session/by-clock";
+import { promptBegins, startedByClock } from "../../src/session/by-clock";
 import { createExtensionSession, createTestSession, disposeTestSessions } from "../helpers/t-agent-session-7";
 
 afterEach(disposeTestSessions);
@@ -235,5 +235,66 @@ it("forgets a job's prompt that failed or was stopped before it began", async ()
 		gate.resolve();
 		await Promise.all([job, stopped]);
 		expect([end, startedByClock(sessionManager)]).toEqual([end, false]);
+	}
+});
+
+it("is the user's once they have the agent continue after a job's turn that failed", async () => {
+	for (const answered of [true, false]) {
+		const { session, sessionManager } = createTestSession({
+			responses: [answered ? answer("a") : { throw: new Error("no network") }, answer("b")],
+		});
+		await session.prompt("nightly", { byClock: "job-1" }).catch(() => {});
+		await settled(session);
+		expect(startedByClock(sessionManager)).toBe(true);
+		await session.resume();
+		while (
+			sessionManager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "assistant")
+				.length < 2
+		) {
+			await eventLoop.yield();
+		}
+		await settled(session);
+		expect([answered, startedByClock(sessionManager)]).toEqual([answered, false]);
+		await session.dispose();
+	}
+});
+
+it("goes by a queued message while its turn is set up, whoever sent the one before", async () => {
+	const seen: unknown[] = [];
+	const turn = held();
+	const { session } = await createExtensionSession(
+		pi => {
+			pi.on("before_agent_start", (event, ctx) => {
+				seen.push([event.prompt, startedByClock(ctx.sessionManager as SessionManager)]);
+			});
+		},
+		{ responses: [turn.response, answer("b"), answer("c")] },
+	);
+	const running = session.prompt("mine");
+	await turn.reached;
+	expect((await send(session, "job-11112222", "nightly")).ok).toBe(true);
+	expect((await send(session, "11112222-3333", "mine again")).ok).toBe(true);
+	turn.letGo();
+	await running;
+	await settled(session);
+	expect(seen).toEqual([
+		["mine", false],
+		["nightly", true],
+		["mine again", false],
+	]);
+});
+
+it("knows a user who writes after the computer's clock was set back", async () => {
+	const { session, sessionManager } = createTestSession();
+	const ends = promptBegins(sessionManager, true);
+	const now = Date.now();
+	setSystemTime(now - 3_600_000);
+	try {
+		sessionManager.appendMessage({ role: "user", content: "I am here", attribution: "user", timestamp: Date.now() });
+		expect(startedByClock(sessionManager)).toBe(false);
+	} finally {
+		setSystemTime();
+		ends();
+		await session.dispose();
 	}
 });

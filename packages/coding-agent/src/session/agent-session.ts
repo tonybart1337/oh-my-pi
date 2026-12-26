@@ -457,7 +457,7 @@ import type {
 } from "./agent-session-types";
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
 import { writeArtifact } from "./artifacts";
-import { promptBegins, startedByClock } from "./by-clock";
+import { promptBegins, startedByClock, userContinues } from "./by-clock";
 import { type PowerAssertionHandle, startPowerAssertion } from "./power-assertion-backend";
 import { renderAttachmentSourceNotice, renderAudioAttachmentSourceNotice } from "./attachment-source-notice";
 import { imageAttachmentSource, tagImageAttachmentSource } from "../utils/image-source";
@@ -11540,6 +11540,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (!resumable) {
 				throw new Error("Nothing to resume");
 			}
+			userContinues(this.sessionManager);
 			await this.prompt(manualContinuePrompt, {
 				synthetic: true,
 				userInitiated: true,
@@ -11548,6 +11549,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			});
 			return;
 		}
+		userContinues(this.sessionManager);
 		this.#noteUserTurn();
 		this.#todo.resetCycle();
 		this.#resetPromptMaintenanceState();
@@ -11590,7 +11592,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const promptEnds =
 			this.isStreaming || options?.synthetic || options?.attribution === "agent"
 				? undefined
-				: promptBegins(this.sessionManager, !!options?.byClock, Date.now());
+				: promptBegins(this.sessionManager, !!options?.byClock);
 		try {
 			this.#rejectQueuedExtensionCommands(options?.followUps);
 			if (followUps) await this.#preparePromptFollowUps(followUps);
@@ -12461,7 +12463,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const basePreparation = await this.#tools.buildSystemPromptForAgentStart(recallText, isCurrent, signal);
 			laps.lap("systemPromptMs");
 			if (!isCurrent()) return cancelled;
-			const result = await this.#extensionRunner?.emitBeforeAgentStart(prompt, images, basePreparation.systemPrompt);
+			// A queued message is journaled only after this, so until then the journal ends with the one before it.
+			const promptEnds =
+				origin === "queued" && message.role === "user" && !message.synthetic && message.attribution !== "agent"
+					? promptBegins(this.sessionManager, !!message.byClock)
+					: undefined;
+			let result: Awaited<ReturnType<ExtensionRunner["emitBeforeAgentStart"]>> | undefined;
+			try {
+				result = await this.#extensionRunner?.emitBeforeAgentStart(prompt, images, basePreparation.systemPrompt);
+			} finally {
+				promptEnds?.();
+			}
 			laps.lap("hooksMs");
 			if (!isCurrent()) return cancelled;
 			// Overrides are opaque replacements, not string patches. Re-run only policy preparation
