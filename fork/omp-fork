@@ -25,7 +25,8 @@ ORIGIN="${OMP_FORK_ORIGIN_REMOTE:-origin}"
 PREFIX="${OMP_FORK_PREFIX:-$HOME/.local/lib/omp-fork}"
 BIN="${OMP_FORK_BIN:-$HOME/.local/bin/omp-dev}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omp-fork"
-NOTIFY_TO="${OMP_FORK_NOTIFY_TO:-195550206}"
+# The Telegram chat for its messages, from ~/.config/omp-fork.env in the services.
+NOTIFY_TO="${OMP_FORK_NOTIFY_TO:-}"
 KEEP_BUILDS=3
 RESOLVE_UNIT=omp-fork-resolve
 # Agent runs per target tag, one per omp-fork run: the 6h timer spacing lets a
@@ -59,7 +60,7 @@ retry() {
 notify() {
 	log "$1"
 	[[ -z "${OMP_FORK_RESOLVING:-}" ]] || return 0
-	command -v agent-notify >/dev/null || return 0
+	[[ -n "$NOTIFY_TO" ]] && command -v agent-notify >/dev/null || return 0
 	agent-notify send --backend telegram-bot --markdown --to "$NOTIFY_TO" "*omp-fork*: $1" >/dev/null ||
 		log "notification failed"
 }
@@ -163,7 +164,7 @@ build_and_install() {
 	cp "$built" "$dest/omp.tmp" && mv -f "$dest/omp.tmp" "$dest/omp" || return 1
 	ln -sfn "$dest/omp" "$BIN.omp-fork-tmp" && mv -Tf "$BIN.omp-fork-tmp" "$BIN" || return 1
 	install -m 0755 "$REPO/fork/omp-fork" "$HOME/.local/bin/omp-fork" || return 1
-	[[ ! -e "$HOME/.local/bin/mac-release" ]] || install -m 0755 "$REPO/fork/mac-release" "$HOME/.local/bin/mac-release" || return 1
+	[[ ! -e "$HOME/.local/bin/omp-release" ]] || install -m 0755 "$REPO/fork/omp-release" "$HOME/.local/bin/omp-release" || return 1
 
 	# Running sessions keep their own inode; older builds are only disk space.
 	find "$PREFIX" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn |

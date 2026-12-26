@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+EnvironmentFile=-%h/.config/omp-fork.env
 # Declared, not inherited: at boot the user manager has only the bare default PATH.
 Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/omp-fork update

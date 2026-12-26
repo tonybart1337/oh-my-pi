@@ -1,11 +1,12 @@
 [Unit]
-Description=Build the OMP this PC runs for Macs
+Description=Build the OMP this PC runs for packaged computers
 After=network-online.target
 
 [Service]
 Type=oneshot
+EnvironmentFile=-%h/.config/omp-fork.env
 Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/mac-release publish
+ExecStart=%h/.local/bin/omp-release publish
 TimeoutStartSec=2h
 Nice=15
 IOSchedulingClass=idle

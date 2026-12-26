@@ -53,30 +53,33 @@ model call) and notifies any `Failed to load extension` it prints. Extensions im
 (v19.2.0 moved most of `pi-tui` into `pi-coding-agent`) breaks them silently otherwise.
 The install is not rolled back: the fix belongs in the extension.
 
-## OMP on Macs
+## OMP for packaged computers
 
-`mac-release` gives the Macs of agents.home their OMP: Bun, this branch's sources and the
-Apple Silicon addon, as one archive named in the set file `omp-darwin-arm64.json`, beside the Mac app, in
-`~/.local/state/agent-omp-ui/releases/`. The hub serves both, and each Mac checks the archive,
-starts it once and switches. Chats that run keep the version they started with.
+`omp-release` gives computers with the OMP package (Macs and Linux) their OMP: Bun, this branch's sources
+and the native addon, as one archive for each system, named in its set file `omp-<system>.json` in
+`~/.local/state/agent-omp-ui/releases/`, beside the app and the web app that belong to it. Each computer
+checks the set, tries it and switches. Chats that run keep the version they started with.
 
 | Command | Effect |
 |---|---|
-| `mac-release publish` | builds the version this PC runs and gives it to Macs |
-| `mac-release block VERSION` | never give this version to Macs; those that have it go back |
-| `mac-release rollback` | blocks the version Macs have, so they go back to the one before |
-| `mac-release status` | what this PC runs, what Macs get, and what is blocked |
-| `mac-release setup` | installs the script and its service |
+| `omp-release publish` | builds the version this PC runs, tries it with the app those computers have, and gives it to them |
+| `omp-release block VERSION` | never give this version to them; those that have it go back |
+| `omp-release rollback` | blocks the version they have, so they go back to the one before |
+| `omp-release status` | what this PC runs, what they get, and what is blocked |
+| `omp-release setup` | installs the script and its service |
 
-`install-shared` starts `publish` as the user service `mac-release` after every install here and does
-not wait for it. If it fails, this PC keeps its new version, Macs keep their old one, and Telegram says so.
-A Mac that cannot start a version goes on with the one it has and takes the next.
+`darwin-arm64` or `linux-x64` before the command limits it to one system.
 
-Everything is built on this PC, in a worktree of its own under `~/.cache/omp-mac`. As on
-Linux, the addon comes from npm unless patches touch native code; then upstream's Bazel
-cross build makes it. That needs `clang`, Python and mise, and leaves out Apple's on-device models.
-Bun is the same version as the global one of this PC, which shared hosts here run on. It is pinned with
-its checksum in `mac-release`: after a Bun update here, change both there, or the next build fails and says so.
+`install-shared` starts `publish` as the user service `omp-release` after every install here and does
+not wait for it. If it fails, this PC keeps its new version, the others keep their old one, and Telegram says so.
+
+Everything is built on this PC, in a worktree of its own under `~/.cache/omp-mac`. The addon comes from
+npm unless patches touch native code; then upstream's Bazel build makes it, for glibc 2.17 and later on
+Linux. That needs `clang`, Python and mise, and on the Mac leaves out Apple's on-device models. Bun is the same
+version as the global one of this PC, which shared hosts here run on. It is pinned with its checksums in
+`omp-release`: after a Bun update here, change them there, or the next build fails and says so.
+
+Messages go to the Telegram chat `OMP_FORK_NOTIFY_TO` in `~/.config/omp-fork.env`; without it there are none.
 
 ## Adding a patch
 
