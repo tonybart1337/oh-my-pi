@@ -234,6 +234,11 @@ provider "devin" {
 				cache-write-rate 1.25
 			}
 		}
+		family "astra" {
+			revision ">=5.6 <7" {
+				cache-write-rate 1.25
+			}
+		}
 	}
 	// residue: Adaptive is a router uid with no model identity; its card
 	// bills cache writes at the input rate.
@@ -299,6 +304,21 @@ provider "devin" {
 			}
 		}
 		family "luna" {
+			revision ">=6 <7" {
+				long-context-cost {
+					input-threshold 272000
+					multiplier 2.0
+					output-multiplier 1.5
+				}
+				models token="mini" {
+					long-context-cost {}
+				}
+				models token="nano" {
+					long-context-cost {}
+				}
+			}
+		}
+		family "astra" {
 			revision ">=6 <7" {
 				long-context-cost {
 					input-threshold 272000

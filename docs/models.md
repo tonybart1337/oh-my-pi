@@ -1037,7 +1037,7 @@ fail when resolved for a request.
 
 - exact `provider/modelId`
 - exact model id (provider inferred)
-- family names or `family-latest` (`opus`, `sonnet`, `haiku`, `sol`, `terra`, `luna`), bare or provider-qualified
+- family names or `family-latest` (`opus`, `sonnet`, `haiku`, `sol`, `terra`, `luna`, `astra`), bare or provider-qualified
 - fuzzy/substring matching for bare ids (`gpt-5.2`); any other `provider/modelId` selector must match exactly
 - glob scope patterns in `--models` (e.g. `openai/*`, `*sonnet*`)
 - optional `:thinkingLevel` suffix (`off|minimal|low|medium|high|xhigh|max|persistent|auto|inherit`)

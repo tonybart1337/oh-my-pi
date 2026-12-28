@@ -25,6 +25,8 @@ class "openai" {
 	family "terra" glob="gpt-*-terra-*"
 	family "luna" glob="gpt-*-luna"
 	family "luna" glob="gpt-*-luna-*"
+	family "astra" glob="gpt-*-astra"
+	family "astra" glob="gpt-*-astra-*"
 	family "o-series" glob="o1"
 	family "o-series" glob="o1-*"
 	family "o-series" glob="o1.*"

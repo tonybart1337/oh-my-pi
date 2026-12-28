@@ -261,6 +261,7 @@ describe("parseModelPattern", () => {
 			["sol", "gpt-6.0-sol", "gpt-6.1-sol"],
 			["terra", "gpt-6.1-terra", "gpt-6.2-terra"],
 			["luna", "gpt-5.6-luna", "gpt-6.1-luna"],
+			["astra", "gpt-6-astra", "gpt-6.3-astra"],
 		])("%s family selectors ignore older catalog and usage precedence", (family, oldId, newId) => {
 			const models = [mk("gateway", oldId), mk("gateway", newId)];
 			const preferences = { usageOrder: [`gateway/${oldId}`] };

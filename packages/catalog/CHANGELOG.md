@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added distinct Sol, Terra, and Luna catalog families across GPT revisions while retaining their existing provider effort and pricing policies
+- Added distinct Sol, Terra, Luna, and Astra catalog families across GPT revisions while retaining their existing provider effort and pricing policies
 
 ## [19.8.15] - 2026-12-27
 
