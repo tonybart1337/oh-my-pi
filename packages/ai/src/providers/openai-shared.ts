@@ -296,7 +296,7 @@ export function resolveOpenAIRequestSetup(
 	const rawApiKey = apiKey;
 	let headers = mergeHeaders(
 		model.headers,
-		model.provider === "openrouter" ? getOpenRouterHeaders() : undefined,
+		(model.providerType ?? model.provider) === "openrouter" ? getOpenRouterHeaders() : undefined,
 		options.extraHeaders,
 	);
 	if (model.provider === "coreweave") {
@@ -519,8 +519,12 @@ export function applyOpenAIResponsesServiceTierCost(
  * Reconcile token-price estimates with a gateway's authoritative account charge.
  * Only credit-based reports exclude the upstream spend on BYOK turns.
  */
-export function applyProviderReportedCost(model: Pick<Model, "provider">, usage: Usage, rawUsage: unknown): void {
-	const mode = providerEntry(model.provider)?.reportedCost;
+export function applyProviderReportedCost(
+	model: Pick<Model, "provider" | "providerType">,
+	usage: Usage,
+	rawUsage: unknown,
+): void {
+	const mode = providerEntry(model.providerType ?? model.provider)?.reportedCost;
 	if (!mode || typeof rawUsage !== "object" || rawUsage === null) return;
 	let reportedCost = Reflect.get(rawUsage, "cost");
 	// BYOK turns run on the account's own provider key: `cost` carries only the

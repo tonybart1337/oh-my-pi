@@ -3,9 +3,11 @@ import * as fs from "node:fs/promises";
 import { claudeUsageProvider, openaiCodexUsageProvider, type UsageProvider } from "@oh-my-pi/pi-ai";
 import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { openrouterDecisionsBaseUrl } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { DISCOVERY_DEFAULT_CONTEXT_WINDOW, discoveryDefaultMaxTokens } from "../config/model-discovery";
+import { rolePriorityDefaults } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import type { ExtensionFactory, ProviderConfig, ProviderModelConfig } from "../extensibility/extensions/types";
 import { gatewayAccount, gatewayProvider, LOCAL_SOURCE, OWN_SOURCE } from "../session/gateway-accounts";
@@ -18,11 +20,15 @@ interface GatewayProvider {
 	catalog: string;
 	api: "anthropic-messages" | "openai-responses" | "openai-completions";
 	basePath: string;
-	models: Array<
-		Pick<ProviderModelConfig, "id"> &
-			Partial<Pick<ProviderModelConfig, "name" | "reasoning" | "input" | "contextWindow" | "maxTokens">>
-	>;
+	models: GatewayModel[];
+	/** OpenRouter's decision models; no chat runs on them. */
+	judges?: GatewayModel[];
 }
+
+type GatewayModel = Pick<ProviderModelConfig, "id"> &
+	Partial<
+		Pick<ProviderModelConfig, "name" | "reasoning" | "thinking" | "input" | "cost" | "contextWindow" | "maxTokens">
+	>;
 
 /** One account at one gateway. */
 interface Served extends GatewayProvider {
@@ -36,7 +42,6 @@ interface Served extends GatewayProvider {
 
 /** Is this an account and its models, as far as types go? What a gateway leaves out may be null. */
 function describes(provider: unknown): provider is GatewayProvider {
-	const maybe = (value: unknown, type: string) => value == null || typeof value === type;
 	return (
 		isRecord(provider) &&
 		[provider.id, provider.credential, provider.catalog, provider.api, provider.basePath].every(
@@ -44,18 +49,31 @@ function describes(provider: unknown): provider is GatewayProvider {
 		) &&
 		Array.isArray(provider.models) &&
 		provider.models.length > 0 &&
-		provider.models.every(
-			model =>
-				isRecord(model) &&
-				typeof model.id === "string" &&
-				model.id !== "" &&
-				maybe(model.name, "string") &&
-				maybe(model.reasoning, "boolean") &&
-				maybe(model.contextWindow, "number") &&
-				maybe(model.maxTokens, "number") &&
-				(model.input == null ||
-					(Array.isArray(model.input) && model.input.every(kind => typeof kind === "string"))),
-		)
+		provider.models.every(describesModel) &&
+		(provider.judges == null || (Array.isArray(provider.judges) && provider.judges.every(describesModel)))
+	);
+}
+
+function describesModel(model: unknown): model is GatewayModel {
+	const maybe = (value: unknown, type: string) => value == null || typeof value === type;
+	return (
+		isRecord(model) &&
+		typeof model.id === "string" &&
+		model.id !== "" &&
+		maybe(model.name, "string") &&
+		maybe(model.reasoning, "boolean") &&
+		maybe(model.contextWindow, "number") &&
+		maybe(model.maxTokens, "number") &&
+		(model.input == null || (Array.isArray(model.input) && model.input.every(kind => typeof kind === "string"))) &&
+		(model.cost == null ||
+			(isRecord(model.cost) &&
+				[model.cost.input, model.cost.output, model.cost.cacheRead, model.cost.cacheWrite].every(
+					price => typeof price === "number",
+				))) &&
+		(model.thinking == null ||
+			(isRecord(model.thinking) &&
+				typeof model.thinking.mode === "string" &&
+				Array.isArray(model.thinking.efforts)))
 	);
 }
 
@@ -259,6 +277,17 @@ export class Gateways {
 		).join("; ");
 	}
 
+	/** OMP's own choice of a judge at OpenRouter, on the account that has it. OMP looks for it at `openrouter` only. */
+	judge(): string | undefined {
+		for (const choice of rolePriorityDefaults("judge")) {
+			if (!choice.startsWith("openrouter/")) continue;
+			const id = choice.slice("openrouter/".length);
+			for (const provider of this.providers.values())
+				if (provider.judges?.some(judge => judge.id === id)) return `${provider.id}/${id}`;
+		}
+		return undefined;
+	}
+
 	register(to: (id: string, config: ProviderConfig) => void): void {
 		for (const provider of this.providers.values()) to(provider.id, providerConfig(provider));
 	}
@@ -323,28 +352,48 @@ function providerConfig(provider: Served): ProviderConfig {
 	return {
 		baseUrl: provider.url,
 		api,
+		// Whose rules its models follow; OMP knows the others by their API.
+		type: provider.catalog === "openrouter" ? "openrouter" : undefined,
 		// The gateway injects credentials. Anthropic needs OAuth framing even with a proxy key.
 		apiKey: api === "anthropic-messages" ? `sk-ant-oat-${key}` : key,
 		authHeader: true,
 		nativeAuthApis: [api],
 		usage: gatewayUsage(provider),
 		headers: { "x-harness": "omp" },
-		models: provider.models.map((model): ProviderModelConfig => {
-			const known = getBundledModel(provider.catalog, model.id);
-			const contextWindow = model.contextWindow ?? known?.contextWindow ?? DISCOVERY_DEFAULT_CONTEXT_WINDOW;
-			return {
-				id: model.id,
-				name: `${model.name ?? model.id} [${credential}]`,
-				reasoning: model.reasoning ?? known?.reasoning,
-				thinking: known?.thinking,
-				input: model.input ?? known?.input ?? ["text"],
-				cost: known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow,
-				// The gateway's provider ids match no catalog rule, so the bundled row names the larger window.
-				maxContextWindow: known && resolveMaxContextWindow(known),
-				maxTokens: model.maxTokens ?? known?.maxTokens ?? Math.min(contextWindow, discoveryDefaultMaxTokens(api)),
-			};
-		}),
+		models: [
+			...provider.models.map((model): ProviderModelConfig => {
+				const known = getBundledModel(provider.catalog, model.id);
+				const contextWindow = model.contextWindow ?? known?.contextWindow ?? DISCOVERY_DEFAULT_CONTEXT_WINDOW;
+				return {
+					id: model.id,
+					name: `${model.name ?? model.id} [${credential}]`,
+					reasoning: model.reasoning ?? known?.reasoning,
+					thinking: model.thinking ?? known?.thinking,
+					input: model.input ?? known?.input ?? ["text"],
+					cost: model.cost ?? known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow,
+					// The gateway's provider ids match no catalog rule, so the bundled row names the larger window.
+					maxContextWindow: known && resolveMaxContextWindow(known),
+					maxTokens:
+						model.maxTokens ?? known?.maxTokens ?? Math.min(contextWindow, discoveryDefaultMaxTokens(api)),
+				};
+			}),
+			...(provider.judges ?? []).map((judge): ProviderModelConfig => {
+				const contextWindow = judge.contextWindow ?? DISCOVERY_DEFAULT_CONTEXT_WINDOW;
+				return {
+					id: judge.id,
+					name: `${judge.name ?? judge.id} [${credential}]`,
+					api: "openrouter-decisions",
+					kind: "judge",
+					baseUrl: openrouterDecisionsBaseUrl(provider.url),
+					reasoning: false,
+					input: ["text"],
+					cost: judge.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow,
+					maxTokens: judge.maxTokens ?? contextWindow,
+				};
+			}),
+		],
 	};
 }
 
@@ -367,6 +416,8 @@ export function gatewayExtension(gateways: Gateways, settings: Settings): Extens
 			const search = new Map<string, Model>();
 			for (const model of available) {
 				if (!providers.has(model.provider) || !model.webSearch || !model.cost.input) continue;
+				// It searches for any of its models, and the cheapest of hundreds is no good at it.
+				if (model.webSearch === "openrouter") continue;
 				const best = search.get(model.provider);
 				if (!best || model.cost.input < best.cost.input) search.set(model.provider, model);
 			}

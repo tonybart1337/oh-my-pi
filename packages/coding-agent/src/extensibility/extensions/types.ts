@@ -2667,7 +2667,7 @@ export interface ExtensionAPI {
  */
 export interface ProviderConfig extends Pick<
 	ProviderConfigInput,
-	"stream" | "generateImage" | "webSearch" | "discoverModels" | "rules" | "optionalRules" | "credentials"
+	"type" | "stream" | "generateImage" | "webSearch" | "discoverModels" | "rules" | "optionalRules" | "credentials"
 > {
 	/** Base URL for the API endpoint. Required when defining models. */
 	baseUrl?: string;
@@ -2735,6 +2735,8 @@ export interface ProviderModelConfig {
 	name: string;
 	/** API type override for this model. */
 	api?: Api;
+	/** Address of this model's API where it is not the provider's. */
+	baseUrl?: string;
 	/**
 	 * Catalog kind; omitted means the api's kind (`image` for `openai-images`, …) or `chat`.
 	 * Must be a kind the api serves, as in `models.yml`.

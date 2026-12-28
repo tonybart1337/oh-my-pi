@@ -38,6 +38,12 @@ it("allocates upstream cost even when the local estimate has no priced tokens", 
 	expect(usage.cost).toMatchObject({ input: 0.5, total: 0.5 });
 });
 
+it("records the spend a provider of another name reports when it is OpenRouter's", () => {
+	const usage = usageEstimate();
+	applyProviderReportedCost({ provider: "agentgw-openrouter", providerType: "openrouter" }, usage, { cost: 0.2 });
+	expect(usage.cost.total).toBe(0.2);
+});
+
 it.each([{}, { cost: -1 }, { cost: NaN }, { cost: Infinity }, { cost: "0.01" }, { cost: null }])(
 	"keeps the catalog estimate for missing or invalid LiteLLM cost %p",
 	reported => {

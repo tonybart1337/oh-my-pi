@@ -422,6 +422,37 @@ it("takes the models of all sources, keeps equal names apart, and goes on in the
 	await close(id);
 }, 120_000);
 
+it("runs a chat on a gateway's OpenRouter account and judges with the decision model it lists apart", async () => {
+	using first = otherGateway("first");
+	first.more = {
+		id: "agentgw-router",
+		credential: "router",
+		catalog: "openrouter",
+		basePath: "/t/me/account/router/openrouter.ai/api/v1",
+		models: [
+			{ id: "x/chat", reasoning: true, thinking: { mode: "effort", efforts: ["low", "high"] } },
+			{ id: "x/other" },
+		],
+		judges: [{ id: "typesafe/jev-1.16", name: "Jev" }],
+	};
+	const chat = await mixedHome("router");
+	await Bun.write(
+		path.join(home("router"), "config.yml"),
+		"modelRoles:\n  default: agentgw-first.router/x/chat:auto\n",
+	);
+	const { id, error } = await chat.open([first.source]);
+	expect(error).toBeUndefined();
+	const { model, models }: { model: object; models: { provider: string; id: string }[] } = await chat.controls(id);
+	expect(model).toEqual({ provider: "agentgw-first.router", id: "x/chat" });
+	const offered = models.filter(entry => entry.provider === "agentgw-first.router");
+	expect(offered.map(entry => entry.id)).toEqual(["x/chat", "x/other"]);
+	await say("router", id, "Compare two ways to store sessions and pick one", 1);
+	const below = "/first/t/me/account/router/openrouter.ai/api";
+	expect(chats(first.asked).some(request => request.startsWith(`${below}/v1/chat/completions`))).toBe(true);
+	expect(first.asked.some(request => request.startsWith(`${below}/alpha/decisions`))).toBe(true);
+	await close(id);
+}, 60_000);
+
 it("tells a gateway only which of its own accounts to leave out", async () => {
 	using first = otherGateway("first");
 	using second = otherGateway("second");

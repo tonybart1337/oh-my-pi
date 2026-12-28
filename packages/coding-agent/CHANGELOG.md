@@ -13,6 +13,7 @@
 - The shared host can open chats on OMP's own logins and `models.yml`, without a gateway (source `own`), and its clients can list, add, renew and remove those logins
 - The shared host can open chats through model gateways on other computers, with the client key of one of their profiles
 - A chat of the shared host can have several sources of models in one list (`sources`): gateways and OMP's own logins. The next one takes over when one fails, and one that is away does not hold up the others
+- Model gateways can offer an OpenRouter account to the shared host: its models follow OpenRouter's rules, with the prices and thinking levels the gateway lists and the cost OpenRouter reports. Extension providers can declare such a `type` in `registerProvider`
 - Local tools can ask the daemon which process writes a session (`owners` of `session-leases`); such a `passive` connection does not keep the daemon running
 - User messages that were due rather than typed (`/schedule`, a scheduled job, the next rounds of a shared loop) carry `byClock` in the session file; extensions can set it with `sendUserMessage(…, { byClock: true })`
 - In a turn that such a message started nobody is asked: `ask`, tool approvals, plan approval and extension dialogs return at once, and the agent is told to decide or to stop and say what is missing. The session file notes each as `nobody-there`

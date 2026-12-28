@@ -92,7 +92,8 @@ export async function openSession(spec: OpenSpec): Promise<CreateAgentSessionRes
 	const served = gateways.providers.size > 0 || beside;
 	if (served) {
 		allowModels(settings, gateways, own);
-		settings.overrideModelRoles({ web: "web/hosted" });
+		const judge = settings.getModelRole("judge") ? undefined : gateways.judge();
+		settings.overrideModelRoles({ web: "web/hosted", ...(judge && { judge }) });
 	}
 	// Goals go on by themselves here, as in a terminal; see `modes.ts`.
 	cfgGoalContinuationModes.override(settings, ["interactive", RPC_GOAL_CONTINUATION_MODE]);

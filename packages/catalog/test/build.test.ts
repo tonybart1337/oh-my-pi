@@ -368,6 +368,24 @@ describe("resolved compat detection", () => {
 	};
 
 	const cases: Array<[ModelSpec, Record<string, unknown>]> = [
+		// OpenRouter behind a gateway on this computer, under the gateway's provider id.
+		[
+			chatSpec({
+				provider: "agentgw-openrouter",
+				providerType: "openrouter",
+				id: "qwen/qwen3.8-max",
+				baseUrl: "http://127.0.0.1:8787/t/p:openrouter/openrouter.ai/api/v1",
+				reasoning: true,
+			}),
+			{
+				thinkingFormat: "openrouter",
+				wireModelIdMode: "openrouter",
+				isOpenRouterHost: true,
+				toolSchemaFlavor: undefined,
+				streamIdleTimeoutMs: undefined,
+				...noClamp,
+			},
+		],
 		[
 			chatSpec(),
 			{

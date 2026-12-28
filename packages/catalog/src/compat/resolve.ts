@@ -309,7 +309,8 @@ class OpenAIEndpoint {
 	constructor(provider: string, baseUrl: string) {
 		this.hosts = classifyEndpointHosts(provider, baseUrl);
 		this.official = isOfficialOpenAIEndpoint(provider, baseUrl);
-		this.loopback = hasLocalLoopbackBaseUrl(baseUrl);
+		// A gateway on this computer that names OpenRouter in its path is no local engine.
+		this.loopback = hasLocalLoopbackBaseUrl(baseUrl) && !this.hosts.url.openrouter;
 		let knownHost = false;
 		for (const host in this.hosts.model) knownHost ||= this.hosts.model[host as KnownHost];
 		this.knownHost = knownHost;
