@@ -71,9 +71,7 @@ function describesModel(model: unknown): model is GatewayModel {
 					price => typeof price === "number",
 				))) &&
 		(model.thinking == null ||
-			(isRecord(model.thinking) &&
-				typeof model.thinking.mode === "string" &&
-				Array.isArray(model.thinking.efforts)))
+			(isRecord(model.thinking) && typeof model.thinking.mode === "string" && Array.isArray(model.thinking.efforts)))
 	);
 }
 
