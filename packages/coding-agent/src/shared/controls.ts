@@ -54,6 +54,7 @@ const COMMANDS: Record<string, { usage: string; description: string; whileBusy: 
 const mutating = new WeakSet<AgentSession>();
 const deliveries = new WeakMap<AgentSession, Map<string, Promise<string>>>();
 const DELIVERY_RECEIPT = "shared-prompt-receipt";
+const PEOPLE_NOTE = "people-note";
 /** How the ids of messages begin that the server sent for a scheduled job. */
 const SCHEDULED_JOB = "job-";
 
@@ -122,6 +123,7 @@ function controls(session: AgentSession, gate: AgentPauseGate) {
 		prompt: true,
 		/** Scheduled jobs may write here: their messages are marked, and nobody is asked anything in their turns. */
 		byClock: true,
+		note: true,
 		paused,
 		...(paused ? { pausedAt: gate.pausedAt } : {}),
 		models: session.modelRegistry.getAvailable().map(({ provider, id, name }) => ({ provider, id, name })),
@@ -370,16 +372,11 @@ async function changeMode(session: AgentSession, request: Record<string, unknown
 	}
 }
 
-async function prompt(session: AgentSession, { id, mode, text, images }: Record<string, unknown>) {
-	if (
-		typeof id !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(id) || (mode !== "steer" && mode !== "queue") ||
-		typeof text !== "string" || text.length > 256 * 1024 || !Array.isArray(images) || (!text.trim() && !images.length)
-	) fail("prompt_usage");
-	const attached = imagesOf(images);
+/** Runs `act` once for a browser-minted `id`: an outbox retry after sleep or an upgrade must not do it again. */
+async function once(session: AgentSession, id: string, act: () => Promise<string>): Promise<string> {
 	let seen = deliveries.get(session);
 	if (!seen) {
 		seen = new Map();
-		// An outbox retry after sleep or an upgrade must not start another turn.
 		const entries = session.sessionManager.getEntriesView();
 		for (let i = entries.length - 1; i >= 0 && seen.size < 256; i--) {
 			const entry = entries[i];
@@ -395,13 +392,11 @@ async function prompt(session: AgentSession, { id, mode, text, images }: Record<
 		await prior;
 		return "Message already delivered.";
 	}
-	const byClock = id.startsWith(SCHEDULED_JOB) ? id : undefined;
-	const delivery = deliver(session, text, mode === "queue", attached.length ? attached : undefined, undefined, byClock).then(message => {
+	const delivery = act().then(message => {
 		session.sessionManager.appendCustomEntry(DELIVERY_RECEIPT, id);
 		return message;
 	});
 	seen.set(id, delivery);
-	if (!byClock) wakeBudget(session.sessionId).attended();
 	if (seen.size > 256) seen.delete(seen.keys().next().value!);
 	try {
 		return await delivery;
@@ -409,6 +404,33 @@ async function prompt(session: AgentSession, { id, mode, text, images }: Record<
 		if (seen.get(id) === delivery) seen.delete(id);
 		throw error;
 	}
+}
+
+const isMessage = (id: unknown, text: unknown, images: unknown): boolean =>
+	typeof id === "string" && /^[A-Za-z0-9-]{8,64}$/.test(id) &&
+	typeof text === "string" && text.length <= 256 * 1024 && Array.isArray(images) && (!!text.trim() || images.length > 0);
+
+async function prompt(session: AgentSession, { id, mode, text, images }: Record<string, unknown>) {
+	if (!isMessage(id, text, images) || (mode !== "steer" && mode !== "queue")) fail("prompt_usage");
+	const attached = imagesOf(images as unknown[]);
+	const byClock = (id as string).startsWith(SCHEDULED_JOB) ? (id as string) : undefined;
+	return once(session, id as string, () => {
+		const delivery = deliver(session, text as string, mode === "queue", attached.length ? attached : undefined, undefined, byClock);
+		if (!byClock) wakeBudget(session.sessionId).attended();
+		return delivery;
+	});
+}
+
+/** One person writes to the others in the chat: kept and shown, never read by the agent, and no turn starts. */
+async function note(session: AgentSession, { id, from, text, images }: Record<string, unknown>) {
+	if (!isMessage(id, text, images) || typeof from !== "string" || !from.trim() || from.length > 64) fail("prompt_usage");
+	const attached = imagesOf(images as unknown[]);
+	const words = text as string;
+	const content = attached.length ? [...(words.trim() ? [{ type: "text" as const, text: words }] : []), ...attached] : words;
+	return once(session, id as string, async () => {
+		session.sessionManager.appendCustomMessageEntry(PEOPLE_NOTE, content, true, { from }, "user", undefined, true);
+		return "Message sent.";
+	});
 }
 
 /** Another chat's agent writes to this one's: marked as an agent's words, never as the user's. */
@@ -529,6 +551,7 @@ export async function control(
 		if (request.op === "context") return { v: 1, ok: true, context: contextView(session, request) };
 		if (request.op === "limit") return { v: 1, ok: true, limit: await setLimit(session, request.tokens) };
 		if (request.op === "prompt") return { v: 1, ok: true, message: await prompt(session, request) };
+		if (request.op === "note") return { v: 1, ok: true, message: await note(session, request) };
 		if (request.op === "mode") {
 			const message = await changeMode(session, request);
 			return { v: 1, ok: true, message, controls: controls(session, gate) };
