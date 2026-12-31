@@ -317,6 +317,8 @@ function otherGateway(name: string) {
 	const state = {
 		asked: [] as string[],
 		refuse: 0,
+		/** Its plans are used up; only credits are left. */
+		full: false,
 		away: undefined as Promise<void> | undefined,
 		/** Beside its proper account. */
 		more: undefined as object | undefined,
@@ -341,6 +343,11 @@ function otherGateway(name: string) {
 				});
 			}
 			if (state.redirect) return Response.redirect(state.redirect, 307);
+			if (state.full && request.headers.get("x-agentgw-no-credits")) {
+				const error = { type: "usage_limit_reached", message: "The plan limit is reached (usage limit)" };
+				const headers = { "retry-after": "400000", "x-codex-primary-used-percent": "100" };
+				return Response.json({ error }, { status: 429, headers });
+			}
 			if (state.refuse) return Response.json({ error: { message: "used up" } }, { status: state.refuse });
 			return completion(`from ${name}`);
 		},
@@ -397,6 +404,7 @@ it("takes the models of all sources, keeps equal names apart, and goes on in the
 			{ name: "second/main", allowed: true },
 		],
 		own: false,
+		ownCredits: false,
 		problems: [],
 	});
 	await say("several", id, "one", 1);
@@ -588,3 +596,44 @@ it("goes on from a source picked by hand with the others in their order, and say
 	});
 	await close(next.id);
 }, 60_000);
+
+it("keeps every request off credits it may not spend, and goes on once it may", async () => {
+	using first = otherGateway("first");
+	first.more = {
+		id: "agentgw-gpt",
+		credential: "gpt",
+		catalog: "openai-codex",
+		basePath: "/t/me/account/gpt/v1",
+		models: [{ id: "gpt-stub" }],
+	};
+	const chat = await mixedHome("credits");
+	await Bun.write(
+		path.join(home("credits"), "config.yml"),
+		"noCreditsProviders: [agentgw-first.gpt]\nmodelRoles:\n  default: agentgw-first.gpt/gpt-stub\n  tiny: agentgw-first.gpt/gpt-stub\n",
+	);
+	const { id, error } = await chat.open([first.source]);
+	expect(error).toBeUndefined();
+	const named = async () => (await chat.controls(id)).accounts.list.find((one: any) => one.name === "first/gpt");
+	expect(await named()).toEqual({ name: "first/gpt", allowed: true, credits: false });
+	await say("credits", id, "Compare two ways to store sessions and pick one", 1);
+	// The title is asked for beside the turn.
+	await until("the title", async () => chats(first.asked).length >= 2);
+	for (const request of chats(first.asked)) expect(request).toContain('"x-agentgw-no-credits","gpt"');
+
+	first.full = true;
+	const refused = chats(first.asked).length;
+	const text = { op: "prompt", id: crypto.randomUUID(), mode: "steer", text: "and now?", images: [] };
+	expect(await chat.control(id, text)).toMatchObject({ ok: true });
+	await until("the refusal", async () =>
+		(await Bun.file(await journal("credits", id)).text()).includes("plan limit is reached"),
+	);
+	await until("the turn to end", async () => !(await chat.controls(id)).busy);
+	// It neither hammers the gateway nor waits for days.
+	expect(chats(first.asked).length - refused).toBeLessThan(5);
+
+	expect(await chat.control(id, { op: "credits", off: [] })).toMatchObject({ ok: true });
+	expect((await named()).credits).toBe(true);
+	await say("credits", id, "go on", 2);
+	expect((await answers("credits", id)).at(-1)).toBe("agentgw-first.gpt: from first");
+	await close(id);
+}, 120_000);

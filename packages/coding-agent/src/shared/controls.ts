@@ -11,7 +11,7 @@ import { computeSessionContextBreakdown } from "../session/context-usage-runtime
 import { buildSessionContextView } from "../session/context-view";
 import type { ContextViewCategory } from "../session/context-view-model";
 import { modelContextLimit, setModelCompactionPoint } from "../session/model-compaction-threshold";
-import { accounts, excludeAccounts, leaveExcludedAccount } from "./accounts";
+import { accounts, excludeAccounts, leaveExcludedAccount, refuseCredits } from "./accounts";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "../session/usage-display";
 import {
 	formatActiveAccountLabel,
@@ -565,6 +565,10 @@ export async function control(
 			if (!excludeAccounts(session, request.excluded)) fail("accounts_unavailable");
 			// A running turn finishes on its account first, which the client need not wait for.
 			if (!busy(session)) await leaveExcludedAccount(session);
+			return { v: 1, ok: true, controls: controls(session, gate) };
+		}
+		if (request.op === "credits") {
+			if (!refuseCredits(session, request.off)) fail("accounts_unavailable");
 			return { v: 1, ok: true, controls: controls(session, gate) };
 		}
 		const message = await mutate(session, gate, request);

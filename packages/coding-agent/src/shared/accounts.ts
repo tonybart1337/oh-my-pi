@@ -1,12 +1,19 @@
 import type { Model } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
 import { resolveRoleSelection } from "../config/model-resolver";
-import { cfgDisabledProviders } from "../config/model-settings";
+import { cfgDisabledProviders, cfgNoCreditsProviders } from "../config/model-settings";
 import type { Settings } from "../config/settings";
 import type { AgentRef, AgentRegistryApi } from "../registry/agent-registry";
 import type { AgentSession } from "../session/agent-session";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
-import { excludedAccounts, gatewayAccount, gatewayProvider, LOCAL_SOURCE, sourceOf } from "../session/gateway-accounts";
+import {
+	excludedAccounts,
+	gatewayAccount,
+	gatewayProvider,
+	LOCAL_SOURCE,
+	sourceOf,
+	withoutCredits,
+} from "../session/gateway-accounts";
 import type { RetryFallbackChains } from "../session/retry-fallback-chains";
 import type { SessionEntry } from "../session/session-entries";
 import { cfgRetryFallbackChains } from "../session/settings";
@@ -14,11 +21,15 @@ import type { Source } from "./types";
 
 /** Journals the accounts a chat may not use, so its choice survives sleep; `null` follows the profile. */
 const ACCOUNTS_ENTRY = "gateway_accounts";
+/** The same for the accounts whose credits it may not spend. */
+const CREDITS_ENTRY = "gateway_no_credits";
 
 /** Where a chat's models come from, in the order they are used, and what is wrong with a source now. */
 interface ChatSources {
 	readonly sources: readonly Pick<Source, "name">[];
 	readonly problems: ReadonlyMap<string, string>;
+	/** By provider id, what each gateway account is. */
+	readonly providers?: ReadonlyMap<string, { readonly catalog: string }>;
 }
 const LOCAL_ONLY: ChatSources = { sources: [{ name: LOCAL_SOURCE }], problems: new Map() };
 const chatSources = new WeakMap<Settings, ChatSources>();
@@ -58,14 +69,27 @@ export function chainSources(settings: Settings, models: readonly Model[]): void
 	if (!Bun.deepEquals(cfgRetryFallbackChains.get(settings), all)) cfgRetryFallbackChains.override(settings, all);
 }
 
-/** Every gateway account, and whether this chat may use it; `own` when it does not follow its profile. */
+/** Only ChatGPT goes on with an account's credits by itself once its plan is used up. */
+const hasCredits = (settings: Settings, account: string) =>
+	sourcesOf(settings).providers?.get(gatewayProvider(account))?.catalog === "openai-codex";
+
+/**
+ * Every gateway account, whether this chat may use it and, where there can be any, its credits. `own` and
+ * `ownCredits` when the chat does not follow its profile there.
+ */
 export function accounts({ settings, modelRegistry }: AgentSession) {
 	const excluded = new Set(excludedAccounts(settings));
+	const noCredits = new Set(withoutCredits(settings));
 	const known = fromSources(settings, modelRegistry.getAll());
 	const names = new Set(known.flatMap(model => gatewayAccount(model.provider) ?? []));
 	return {
-		list: Array.from(names, name => ({ name, allowed: !excluded.has(name) })),
+		list: Array.from(names, name => ({
+			name,
+			allowed: !excluded.has(name),
+			...(hasCredits(settings, name) && { credits: !noCredits.has(name) }),
+		})),
 		own: settings.hasRuntimeOverride(cfgDisabledProviders),
+		ownCredits: settings.hasRuntimeOverride(cfgNoCreditsProviders),
 		problems: Array.from(sourcesOf(settings).problems, ([source, problem]) => ({ source, problem })),
 	};
 }
@@ -80,10 +104,21 @@ function apply(settings: Settings, excluded: readonly string[] | null): void {
 	]);
 }
 
-/** Before the session picks its model: a resumed chat keeps the accounts chosen for it. */
+function applyCredits(settings: Settings, off: readonly string[] | null): void {
+	if (off) cfgNoCreditsProviders.override(settings, off.map(gatewayProvider));
+	else cfgNoCreditsProviders.clearOverride(settings);
+}
+
+/** Before the session picks its model: a resumed chat keeps what was chosen for it. */
 export function restoreAccounts(settings: Settings, entries: readonly SessionEntry[]): void {
-	const last = entries.findLast(entry => entry.type === "custom" && entry.customType === ACCOUNTS_ENTRY);
-	if (last?.type === "custom" && Array.isArray(last.data)) apply(settings, last.data as string[]);
+	const last = (type: string) => {
+		const entry = entries.findLast(entry => entry.type === "custom" && entry.customType === type);
+		return entry?.type === "custom" && Array.isArray(entry.data) ? (entry.data as string[]) : null;
+	};
+	const excluded = last(ACCOUNTS_ENTRY);
+	const noCredits = last(CREDITS_ENTRY);
+	if (excluded) apply(settings, excluded);
+	if (noCredits) applyCredits(settings, noCredits);
 }
 
 /** Whether `model`, by default the chat's own, is on an account the chat may no longer use. */
@@ -165,5 +200,22 @@ export function excludeAccounts(session: AgentSession, excluded: unknown): boole
 	}
 	session.sessionManager.appendCustomEntry(ACCOUNTS_ENTRY, excluded);
 	apply(session.settings, excluded as string[] | null);
+	return true;
+}
+
+/**
+ * Sets the accounts whose credits this chat and its agents may not spend, from their next request on; `null`
+ * follows the profile. False when it names an unknown account or one without credits.
+ */
+export function refuseCredits(session: AgentSession, off: unknown): boolean {
+	const { settings } = session;
+	const known = new Set(accounts(session).list.flatMap(({ name, credits }) => (credits === undefined ? [] : name)));
+	if (off !== null) {
+		if (!Array.isArray(off) || !off.every(name => known.has(name))) return false;
+		// An account the gateway cannot reach just now is not on the client's list.
+		off = [...withoutCredits(settings).filter(name => !known.has(name)), ...new Set(off)];
+	}
+	session.sessionManager.appendCustomEntry(CREDITS_ENTRY, off);
+	applyCredits(settings, off as string[] | null);
 	return true;
 }

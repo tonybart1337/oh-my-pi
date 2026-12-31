@@ -9,6 +9,7 @@
 - Writing to `session://<id>` messages that chat's main agent, in any folder or profile, waking it when it sleeps; the message is marked as another agent's and the reply comes back the same way
 - `session://<id>?message=<entry>` reads one message of a chat in full, and says which turn it is in
 - Clients of the shared host can add a message for the people of a chat only (`note`): it is saved and shown with who wrote it, and the agent never sees it
+- `noCreditsProviders` lists the ChatGPT accounts of a model gateway that stop at their plan's limit instead of spending credits; clients of the shared host can choose this per chat (`credits`), and `controls` says which accounts have the choice
 - `session://<id>/<Agent>` reads one of a chat's subagents, and reads of a chat name the ones it has; `?turns=3-5` works like `?turns=3,5`
 - Clients of the shared host can send work to the background (`/tan`) or schedule it (`/schedule`), and start, pause, resume and stop goals, loops, plan mode and precise mode; a running goal or loop goes on after a rolling upgrade and waits, paused, after any other restart
 - The shared host can open chats on OMP's own logins and `models.yml`, without a gateway (source `own`), and its clients can list, add, renew and remove those logins
@@ -34,6 +35,7 @@
 
 ### Fixed
 
+- Titles, judges and other requests beside a turn tell a model gateway which accounts the chat may not use, as the turn itself does
 - The shell's built-in `diff` compares large files block by block instead of loading them, and built-in commands that need a whole file or their whole input refuse more than 1 GiB; one `diff -rq` over 20 GB files could end every chat of the shared host
 - Family selectors such as `opus`, `sol-latest`, and `provider/sol-latest:auto` now choose the newest available numeric catalog revision before usage preferences, while exact model IDs stay pinned
 - A tool turned off and on again (such as `goal` for a second goal) is announced as available again when the prompt was re-rendered in between; the model kept believing it was gone

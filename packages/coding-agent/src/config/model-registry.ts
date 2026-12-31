@@ -103,6 +103,7 @@ import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
 import { generateCodexAttestation } from "../live/attestation";
 import type { AuthStorage } from "../session/auth-storage";
+import { accountHeaders, gatewayAccount } from "../session/gateway-accounts";
 import type { CodexSecurityCloudRoute } from "../security/cloud";
 import { redactUrlForLog } from "../utils/redact-url";
 import { END_SLICE, runSlicedWork } from "../utils/sliced-work";
@@ -6306,6 +6307,13 @@ export class ModelRegistry {
 				);
 				if (!overlay) {
 					throw new Error(`Provider ${providerName}, model ${modelDef.id}: no "api" specified.`);
+				}
+				// Titles, judges and other requests beside the turn have no headers but these.
+				if (gatewayAccount(providerName) !== undefined) {
+					overlay.resolveHeaders = createConfigHeaderResolver([
+						overlay.resolveHeaders,
+						async () => this.#settings && accountHeaders(this.#settings, providerName),
+					]);
 				}
 				newOverlays.push(overlay);
 			}

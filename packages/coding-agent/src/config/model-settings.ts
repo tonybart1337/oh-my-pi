@@ -179,6 +179,13 @@ export const cfgDisabledProviders = register({
 	pathScoped: { valuesKey: "providers" },
 });
 
+/** Gateway accounts, as providers, whose requests stop at the plan's limit instead of spending credits. */
+export const cfgNoCreditsProviders = register({
+	id: "noCreditsProviders",
+	type: "array",
+	default: EMPTY_STRING_ARRAY,
+});
+
 export const cfgResumeLatestModel = register({
 	id: "resumeLatestModel",
 	type: "boolean",

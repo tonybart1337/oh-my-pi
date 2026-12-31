@@ -4,14 +4,14 @@ import { AgentPauseGate } from "@oh-my-pi/pi-agent-core";
 import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { cfgDisabledProviders } from "../../src/config/model-settings";
+import { cfgDisabledProviders, cfgNoCreditsProviders } from "../../src/config/model-settings";
 import { Settings } from "../../src/config/settings";
 import { AgentRegistry } from "../../src/registry/agent-registry";
 import type { AgentSession } from "../../src/session/agent-session";
 import type { AgentKindModelChange, AgentSessionHandle } from "../../src/session/agent-session-handle";
 import type { SessionEntry } from "../../src/session/session-entries";
 import { createSettingsAwareStreamFn } from "../../src/session/settings-stream-fn";
-import { followAccounts, leaveExcludedAccount, restoreAccounts } from "../../src/shared/accounts";
+import { followAccounts, leaveExcludedAccount, restoreAccounts, setSources } from "../../src/shared/accounts";
 import { control } from "../../src/shared/controls";
 import type { OpenSpec } from "../../src/shared/types";
 import { createSubagentSettings } from "../../src/task/executor";
@@ -64,18 +64,35 @@ async function chat(config: string, model: Model) {
 			session.model = next;
 		},
 	};
-	const exclude = async (excluded: unknown) =>
+	const ask = async (request: object) =>
 		(await control(session as unknown as AgentSession, new AgentPauseGate(), { agentDir } as OpenSpec, {
 			sessionId: "s1",
 			agentHome: agentDir,
 			generation: 1,
-			op: "accounts",
-			excluded,
+			...request,
 		})) as {
 			ok: boolean;
 			error?: string;
-			controls: { accounts: { list: { name: string; allowed: boolean }[]; own: boolean } };
+			controls: {
+				accounts: {
+					list: { name: string; allowed: boolean; credits?: boolean }[];
+					own: boolean;
+					ownCredits: boolean;
+				};
+			};
 		};
+	const exclude = (excluded: unknown) => ask({ op: "accounts", excluded });
+	const noCredits = (off: unknown) => ask({ op: "credits", off });
+	// What each gateway account is, as the gateway says.
+	setSources(settings, {
+		sources: [{ name: "local" }],
+		problems: new Map(),
+		providers: new Map([
+			["agentgw-main", { catalog: "anthropic" }],
+			["agentgw-sly", { catalog: "anthropic" }],
+			["agentgw-codex", { catalog: "openai-codex" }],
+		]),
+	});
 	const startTurn = () => {
 		const { promise, resolve } = Promise.withResolvers<void>();
 		turn.done = promise;
@@ -85,7 +102,7 @@ async function chat(config: string, model: Model) {
 		};
 		return turn.end;
 	};
-	return { session, settings, entries, exclude, startTurn, file: path.join(agentDir, "config.yml") };
+	return { session, settings, entries, exclude, noCredits, startTurn, file: path.join(agentDir, "config.yml") };
 }
 
 const allowed = (answer: Awaited<ReturnType<Awaited<ReturnType<typeof chat>>["exclude"]>>) =>
@@ -219,5 +236,68 @@ describe("the accounts a chat may use", () => {
 		stream(on("main", opus), context, {});
 		stream(on("cafe.main", opus), context, {});
 		expect(sent.slice(-3).map(options => options.headers?.["x-agentgw-exclude"])).toEqual(["max", "sly", undefined]);
+	});
+});
+
+describe("the credits a chat may spend", () => {
+	const sol = () => on("codex", { ...opus, id: "sol" });
+	const credits = (answer: Awaited<ReturnType<Awaited<ReturnType<typeof chat>>["noCredits"]>>) =>
+		answer.controls.accounts.list.map(account => [account.name, account.credits]);
+
+	it("follow the profile until the chat has its own choice, either way, which outlives sleep", async () => {
+		const off = "noCreditsProviders: [agentgw-codex]\n";
+		const { settings, entries, noCredits, exclude, file } = await chat(off, on("main", opus));
+		expect(cfgNoCreditsProviders.get(settings)).toEqual(["agentgw-codex"]);
+		const on_ = await noCredits([]);
+		// Only a ChatGPT account has any to spend.
+		expect(credits(on_)).toEqual([
+			["main", undefined],
+			["sly", undefined],
+			["codex", true],
+		]);
+		expect(on_.controls.accounts).toMatchObject({ own: false, ownCredits: true });
+		expect(await Bun.file(file).text()).toBe(off);
+		// Beside the choice of accounts, not in place of it.
+		expect((await exclude(["sly"])).controls.accounts).toMatchObject({ own: true, ownCredits: true });
+		const woken = await chat(off, on("main", opus));
+		restoreAccounts(woken.settings, entries);
+		expect(cfgNoCreditsProviders.get(woken.settings)).toEqual([]);
+		expect(cfgDisabledProviders.get(woken.settings)).toEqual(["agentgw-sly"]);
+
+		const back = await noCredits(null);
+		expect(credits(back)).toContainEqual(["codex", false]);
+		expect(back.controls.accounts.ownCredits).toBe(false);
+		const followed = await chat("{}\n", on("main", opus));
+		restoreAccounts(followed.settings, entries);
+		expect(cfgNoCreditsProviders.get(followed.settings)).toEqual([]);
+		const refused = await followed.noCredits(["codex"]);
+		expect(credits(refused)).toContainEqual(["codex", false]);
+		expect(cfgNoCreditsProviders.get(createSubagentSettings(followed.settings))).toEqual(["agentgw-codex"]);
+	});
+
+	it("reach the gateway with each request", async () => {
+		const { settings, noCredits } = await chat("{}\n", sol());
+		const sent: SimpleStreamOptions[] = [];
+		const stream = createSettingsAwareStreamFn(settings, ((_model, _context, options) => {
+			sent.push(options!);
+		}) as Parameters<typeof createSettingsAwareStreamFn>[1]);
+		const context = { systemPrompt: [], messages: [] } as unknown as Parameters<typeof stream>[1];
+		stream(sol(), context, {});
+		await noCredits(["codex"]);
+		stream(sol(), context, { headers: { a: "b" } });
+		await noCredits([]);
+		stream(sol(), context, {});
+		expect(sent.map(options => options.headers)).toEqual([
+			undefined,
+			{ a: "b", "x-agentgw-no-credits": "codex" },
+			undefined,
+		]);
+	});
+
+	it("refuse accounts without any, and names they do not know", async () => {
+		const { entries, noCredits } = await chat("{}\n", on("main", opus));
+		for (const bad of [["main"], ["nobody"], "codex", undefined])
+			expect(await noCredits(bad)).toMatchObject({ ok: false, error: "accounts_unavailable" });
+		expect(entries).toEqual([]);
 	});
 });
