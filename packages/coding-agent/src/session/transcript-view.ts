@@ -17,6 +17,7 @@
  * each dropped run leaves a marker counting what it held. A block no choice of
  * drops could show is left out before any that fits.
  */
+import { PEOPLE_NOTE } from "./session-entries";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { type TranscriptRecord, TranscriptRecordKind } from "@oh-my-pi/pi-natives";
 import { flattenLine, formatCount, formatNumber, isRecord } from "@oh-my-pi/pi-utils";
@@ -229,10 +230,8 @@ export function renderTranscriptRecords(
  * `options`: user and assistant messages as with the scanner's records, other
  * events (user `!` executions, custom messages, summaries) as one-line notes.
  */
-export function renderTranscriptMessages(
-	messages: readonly AgentMessage[],
-	options: TranscriptViewOptions,
-): TranscriptView {
+export function renderTranscriptMessages(all: readonly AgentMessage[], options: TranscriptViewOptions): TranscriptView {
+	const messages = all.filter(message => message.role !== "custom" || message.customType !== PEOPLE_NOTE);
 	const builder = new TurnBuilder();
 	const omitThinking =
 		options.detail === "omit" || (typeof options.detail === "object" && options.detail.thinking === "omit");

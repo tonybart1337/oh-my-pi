@@ -586,6 +586,9 @@ export interface CustomMessageEntry<T = unknown> extends SessionEntryBase, Pick<
 	promptPrelude?: boolean;
 }
 
+/** What one person in a chat writes to the others only: shown to them, and given to no agent, in this chat or another. */
+export const PEOPLE_NOTE = "people-note";
+
 /** Session entry - has id/parentId for tree structure (returned by "read" methods in SessionManager) */
 export type SessionEntry =
 	| SessionMessageEntry

@@ -11,6 +11,7 @@
  * - `session://<id>?message=<entry>` — one message in full, and which turn it is in.
  * - `session://<id>/<Agent>` — one of its subagents, with the same options.
  *   A full id is also found among the other profiles' sessions; `?profile=<name>` looks there first.
+ *   One that is not on this computer is read from where it is, when somebody shares that chat with this computer's person.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -31,7 +32,7 @@ import {
 } from "../session/session-listing";
 import { loadSessionMessageReadOnly, loadSessionTranscriptReadOnly } from "../session/session-loader";
 import { sessionDirForCwd } from "../session/session-paths";
-import { FileSessionStorage } from "../session/session-storage";
+import { FileSessionStorage, MemorySessionStorage, type SessionStorage } from "../session/session-storage";
 import { listSubSessionFiles } from "../session/sub-sessions";
 import {
 	renderTranscriptMessages,
@@ -45,6 +46,7 @@ import {
 	withoutThinkingDetail,
 } from "../session/transcript-view";
 import { messageSharedSession } from "../shared/session-messages";
+import { readSharedChat } from "../shared/shared-chats";
 import { cfgTaskCrossInstance } from "../task/settings";
 import type {
 	InternalResource,
@@ -67,6 +69,10 @@ const COMPLETE_DETAIL: TranscriptDetails = {
 };
 const MIN_BUDGET = 500;
 const LIST_CAP = 30;
+/** The name a chat from another computer has in memory. */
+const SHARED_FILE = "/shared.jsonl";
+
+const FULL_ID = /^[0-9a-z-]{20,64}$/i;
 
 const agentIn = (url: InternalUrl): string => decodeURIComponent(url.pathname).replace(/^\/+|\/+$/g, "");
 
@@ -182,7 +188,7 @@ async function profileAgentDirs(): Promise<Map<string, string>> {
 
 /** The session whose file carries the full id, in `profile` first, then this profile, then any other. */
 async function findInProfiles(id: string, profile: string | null): Promise<SessionInfo | undefined> {
-	if (!/^[0-9a-z-]{20,64}$/i.test(id)) return undefined;
+	if (!FULL_ID.test(id)) return undefined;
 	const profiles = await profileAgentDirs();
 	const named = profile === null ? undefined : profiles.get(profile);
 	const roots = new Set([...(named ? [getSessionsDir(named)] : []), getSessionsDir()]);
@@ -210,16 +216,22 @@ async function profileOf(file: string): Promise<string | undefined> {
 	return undefined;
 }
 
+interface Subagent {
+	agentId: string;
+	modified: Date;
+}
+const lastActiveFirst = <T extends Subagent>(agents: T[]): T[] => agents.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+
 /** The subagents of the session saved at `file`, the last active first. */
 async function subagentsOf(file: string) {
 	const found = await listSubSessionFiles(file);
 	const dated = await Promise.all(
 		found.map(async agent => ({ ...agent, modified: (await fs.stat(agent.file).catch(() => undefined))?.mtime ?? new Date(0) })),
 	);
-	return dated.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+	return lastActiveFirst(dated);
 }
 
-function agentsNote(id: string, agents: Awaited<ReturnType<typeof subagentsOf>>): string | undefined {
+function agentsNote(id: string, agents: readonly Subagent[]): string | undefined {
 	if (agents.length === 0) return undefined;
 	const names = agents.slice(0, LIST_CAP).map(agent => `${agent.agentId} (${formatAge(agent.modified)})`);
 	const more = agents.length > LIST_CAP ? `, and ${agents.length - LIST_CAP} older` : "";
@@ -227,30 +239,32 @@ function agentsNote(id: string, agents: Awaited<ReturnType<typeof subagentsOf>>)
 }
 
 /** The message saved as entry `id` in `file`, a session called `name`, and how to read what is around it. */
-async function readMessage(url: InternalUrl, file: string, id: string, name: string): Promise<InternalResource> {
-	const found = await loadSessionMessageReadOnly(file, id);
+async function readMessage(url: InternalUrl, file: string, id: string, name: string, storage?: SessionStorage): Promise<InternalResource> {
+	const found = await loadSessionMessageReadOnly(file, id, storage);
 	if (!found) throw new Error(`No message "${id}" in ${name}. Read the chat without ?message=.`);
 	const view = (messages: readonly AgentMessage[], detail: TranscriptDetailRequest) =>
 		renderTranscriptMessages(messages, { budget: Number.POSITIVE_INFINITY, detail, turns: undefined, window: undefined, title: "" });
 	const turn = found.upTo && view(found.upTo, "omit").turns;
 	// Its own heading: the transcript's counts turns, of which one message has none or one.
 	const body = view([found.message], { ...COMPLETE_DETAIL, result: "full" }).text.split("\n").slice(2).join("\n");
-	const content = `# Message ${id}${turn ? `, in turn ${turn},` : ""} of ${name}\n${body}\n`;
-	return {
-		url: url.href,
-		content,
-		contentType: "text/markdown",
-		size: Buffer.byteLength(content, "utf-8"),
-		sourcePath: file,
-		notes: [
-			turn
-				? `Around it: the same address with ?turns=${turn} instead of ?message=`
-				: turn === undefined
-					? "The chat went on from an earlier message: this one is not in its transcript."
-					: undefined,
-		].filter(note => note !== undefined),
-	};
+	return page(url, `# Message ${id}${turn ? `, in turn ${turn},` : ""} of ${name}\n${body}\n`, storage ? undefined : file, [
+		storage && ELSEWHERE,
+		turn
+			? `Around it: the same address with ?turns=${turn} instead of ?message=`
+			: turn === undefined
+				? "The chat went on from an earlier message: this one is not in its transcript."
+				: undefined,
+	]);
 }
+
+/** `text` with `notes` for its reader under the heading. */
+function page(url: InternalUrl, text: string, sourcePath: string | undefined, notes: readonly (string | undefined)[]): InternalResource {
+	const end = text.indexOf("\n") + 1;
+	const content = text.slice(0, end) + notes.filter(note => note !== undefined).map(note => `${note}\n`).join("") + text.slice(end);
+	return { url: url.href, content, contentType: "text/markdown", size: Buffer.byteLength(content, "utf-8"), sourcePath };
+}
+
+const ELSEWHERE = "Another person shares this chat. It can only be read, and its files are on their computer, not here.";
 
 /** Protocol handler for past conversation transcripts (`session://`) and messages to their chats. */
 export class SessionProtocolHandler implements ProtocolHandler {
@@ -336,22 +350,45 @@ export class SessionProtocolHandler implements ProtocolHandler {
 			const allListing = await listAllSessionsForPicker(new FileSessionStorage(), new Set(), getSessionsDir());
 			found = matchSession(allListing.sessions, targetId) ?? matchSession(await allListing.complete, targetId);
 		}
+		const name = agentIn(url);
+		const missing = (id: string, agents: readonly Subagent[]) => new Error(`No subagent "${name}" in session ${id}. ${agentsNote(id, agents) ?? "It has none."}`);
 		if (!found) {
-			throw new Error(`Session not found: ${targetId}. List recent project sessions with session://`);
+			const shared = FULL_ID.test(targetId) ? await readSharedChat(targetId, undefined, context?.signal) : undefined;
+			if (!shared) throw new Error(`Session not found: ${targetId}. List recent project sessions with session://`);
+			const agents = lastActiveFirst(shared.agents);
+			const agent = agents.find(({ agentId }) => agentId === name);
+			if (name && !agent) throw missing(targetId, agents);
+			const chat = agent ? await readSharedChat(targetId, name, context?.signal) : shared;
+			if (!chat) throw new Error(`Session not found: ${targetId}. It is no longer shared.`);
+			const storage = new MemorySessionStorage();
+			storage.writeTextSync(SHARED_FILE, chat.content);
+			return await this.#show(url, context, { id: targetId, title: shared.title, file: SHARED_FILE, agent, agents, storage });
 		}
 
 		const agents = await subagentsOf(found.path);
-		const name = agentIn(url);
 		const agent = name ? agents.find(({ key, agentId }) => key === name || agentId === name) : undefined;
-		if (name && !agent) {
-			throw new Error(`No subagent "${name}" in session ${found.id}. ${agentsNote(found.id, agents) ?? "It has none."}`);
-		}
-		const file = agent?.file ?? found.path;
-		const title = sessionDisplayName(found);
+		if (name && !agent) throw missing(found.id, agents);
+		return await this.#show(url, context, {
+			id: found.id,
+			title: sessionDisplayName(found),
+			file: agent?.file ?? found.path,
+			agent,
+			agents,
+		});
+	}
+
+	/** `storage` holds the file of a chat on another computer. */
+	async #show(
+		url: InternalUrl,
+		context: ResolveContext | undefined,
+		chat: { id: string; title: string; file: string; agent: Subagent | undefined; agents: readonly Subagent[]; storage?: SessionStorage },
+	): Promise<InternalResource> {
+		const { id, file, agent, storage } = chat;
+		const title = `${agent ? `${agent.agentId}, subagent of ` : ""}${chat.title} (${id})`;
 		const messageId = url.searchParams.get("message");
-		if (messageId !== null) return await readMessage(url, file, messageId, `${agent ? `${agent.agentId}, subagent of ` : ""}${title} (${found.id})`);
-		const messages = await loadSessionTranscriptReadOnly(file);
-		const options = sessionViewOptions(url, `# ${agent ? `${agent.agentId}, subagent of ` : ""}${title} (${found.id})`);
+		if (messageId !== null) return await readMessage(url, file, messageId, title, storage);
+		const messages = await loadSessionTranscriptReadOnly(file, storage);
+		const options = sessionViewOptions(url, `# ${title}`);
 		const reader = context?.session?.getActiveModel?.();
 		// Global detail/budget does not opt into reasoning. Only an explicit per-kind request can do so.
 		if (
@@ -361,17 +398,10 @@ export class SessionProtocolHandler implements ProtocolHandler {
 		) {
 			options.detail = withoutThinkingDetail(options.detail);
 		}
-		const content = renderTranscriptMessages(messages, options).text;
-		return {
-			url: url.href,
-			content,
-			contentType: "text/markdown",
-			size: Buffer.byteLength(content, "utf-8"),
-			sourcePath: file,
-			notes: [`Session: ${found.id} (${formatAge(agent?.modified ?? found.modified)})`, agent ? undefined : agentsNote(found.id, agents)].filter(
-				note => note !== undefined,
-			),
-		};
+		return page(url, renderTranscriptMessages(messages, options).text, storage ? undefined : file, [
+			storage && ELSEWHERE,
+			agent ? undefined : agentsNote(id, chat.agents),
+		]);
 	}
 
 	async complete(_query: string, context?: ResolveContext): Promise<UrlCompletion[]> {

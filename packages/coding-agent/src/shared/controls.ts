@@ -12,6 +12,7 @@ import { buildSessionContextView } from "../session/context-view";
 import type { ContextViewCategory } from "../session/context-view-model";
 import { modelContextLimit, setModelCompactionPoint } from "../session/model-compaction-threshold";
 import { accounts, excludeAccounts, leaveExcludedAccount, refuseCredits } from "./accounts";
+import { PEOPLE_NOTE } from "../session/session-entries";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "../session/usage-display";
 import {
 	formatActiveAccountLabel,
@@ -54,7 +55,6 @@ const COMMANDS: Record<string, { usage: string; description: string; whileBusy: 
 const mutating = new WeakSet<AgentSession>();
 const deliveries = new WeakMap<AgentSession, Map<string, Promise<string>>>();
 const DELIVERY_RECEIPT = "shared-prompt-receipt";
-const PEOPLE_NOTE = "people-note";
 /** How the ids of messages begin that the server sent for a scheduled job. */
 const SCHEDULED_JOB = "job-";
 

@@ -71,7 +71,7 @@ describe("session:// across profiles", () => {
 		expect(await read(`session://${ID}/Alpha.Kid`)).toContain("peel one bean");
 		const main = await new SessionProtocolHandler().resolve(parseInternalUrl(`session://${ID}`), { cwd: "/tmp/work" });
 		expect(main.content).not.toContain("beans");
-		expect(main.notes?.join()).toContain("Alpha.Kid");
+		expect(main.content).toContain("Alpha.Kid");
 		await expect(read(`session://${ID}/Beta`)).rejects.toThrow(/No subagent "Beta".*Alpha/);
 	});
 
@@ -107,13 +107,13 @@ describe("session:// across profiles", () => {
 		expect(reply.content).toContain("end of it");
 		expect(reply.content).toContain("turn 2");
 		expect(reply.content).not.toMatch(/question (?:two|three)|answer one|secret/);
-		expect(reply.notes?.join()).toContain("?turns=2");
+		expect(reply.content).toContain("?turns=2");
 		const prompt = await open("q1");
 		expect(prompt.content).toContain("question one");
 		expect(prompt.content).toContain("turn 1");
 		const left = await open("x2");
 		expect(left.content).toContain("left behind");
-		expect(left.notes?.join()).toContain("not in its transcript");
+		expect(left.content).toContain("not in its transcript");
 		await expect(open("nope")).rejects.toThrow('No message "nope"');
 	});
 

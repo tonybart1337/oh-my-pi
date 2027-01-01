@@ -8,6 +8,7 @@
 - Added a shared headless host for trusted local sessions with independent terminal views, per-session pause, automatic wake on send and rolling upgrades. Idle conversations can sleep after five minutes even when left open.
 - Writing to `session://<id>` messages that chat's main agent, in any folder or profile, waking it when it sleeps; the message is marked as another agent's and the reply comes back the same way
 - `session://<id>?message=<entry>` reads one message of a chat in full, and says which turn it is in
+- `session://<id>` also reads a chat on another computer that somebody shares with you through the hub, for a full id
 - Clients of the shared host can add a message for the people of a chat only (`note`): it is saved and shown with who wrote it, and the agent never sees it
 - `noCreditsProviders` lists the ChatGPT accounts of a model gateway that stop at their plan's limit instead of spending credits; clients of the shared host can choose this per chat (`credits`), and `controls` says which accounts have the choice
 - `session://<id>/<Agent>` reads one of a chat's subagents, and reads of a chat name the ones it has; `?turns=3-5` works like `?turns=3,5`

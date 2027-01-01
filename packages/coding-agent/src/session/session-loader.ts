@@ -26,7 +26,13 @@ import {
 	resolveImageDataUrlSync,
 } from "./blob-store";
 import { buildSessionContext } from "./session-context";
-import { type FileEntry, resolveSessionLeafId, type SessionEntry, type SessionHeader } from "./session-entries";
+import {
+	type FileEntry,
+	PEOPLE_NOTE,
+	resolveSessionLeafId,
+	type SessionEntry,
+	type SessionHeader,
+} from "./session-entries";
 import { migrateToCurrentVersion } from "./session-migrations";
 import { isExternalizableImagePosition, isPersistenceTruncatedString } from "./session-persistence";
 import { customSessionStorage, FileSessionStorage, type SessionStorage } from "./session-storage";
@@ -840,14 +846,15 @@ export async function loadSessionTranscriptReadOnly(
 export async function loadSessionMessageReadOnly(
 	filePath: string,
 	id: string,
+	storage?: SessionStorage,
 ): Promise<{ message: AgentMessage; upTo: AgentMessage[] | undefined } | undefined> {
-	const entries = await loadSessionEntriesReadOnly(filePath);
+	const entries = await loadSessionEntriesReadOnly(filePath, storage);
 	const byId = new Map(entries.map(entry => [entry.id, entry]));
 	const entry = byId.get(id);
 	const message =
 		entry?.type === "message"
 			? entry.message
-			: entry?.type === "custom_message"
+			: entry?.type === "custom_message" && entry.customType !== PEOPLE_NOTE
 				? customMessageEntryMessage(entry)
 				: undefined;
 	if (!message) return undefined;

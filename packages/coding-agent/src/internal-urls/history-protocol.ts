@@ -56,7 +56,7 @@ import {
 } from "../session/messages";
 import { customMessageEntryMessage } from "../session/transcript/transcript-entry";
 import { loadSessionTranscriptReadOnly } from "../session/session-loader";
-import type { SessionEntry } from "../session/session-entries";
+import { PEOPLE_NOTE, type SessionEntry } from "../session/session-entries";
 import type { SessionStorage } from "../session/session-storage";
 import historyPromptDoc from "../prompts/internal-urls/history.md" with { type: "text" };
 import {
@@ -539,6 +539,7 @@ export function formatCurrentBranchFullHistory(
 		"",
 	];
 	for (const entry of entries) {
+		if (entry.type === "custom_message" && entry.customType === PEOPLE_NOTE) continue;
 		renderRawEntry(lines, entry, options.includeThinking);
 		lines.push("");
 	}
